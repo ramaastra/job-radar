@@ -11,7 +11,8 @@ def test_requests_are_bounded_and_localized():
         raw, errors, counts = jr.collect(client, "secret")
     assert counts == {"brave": 8, "himalayas": 3}
     assert not errors and len(raw['brave']) == 8
-    assert all(r.url.params['country'] == 'ID' for r in calls)
+    assert all(r.url.params['country'] == 'ID' for r in calls[:8])
+    assert all('country' not in r.url.params for r in calls[8:])
     assert all(r.url.params['freshness'] == 'pw' for r in calls[:8])
     assert 'secret' not in str(raw)
 
@@ -46,3 +47,12 @@ def test_errors_are_bounded_and_do_not_expose_credentials():
 def test_excludes_unrelated_and_senior_roles():
     for title in ('Senior Software Engineer', 'IT Support Engineer', 'Engineering Manager'):
         assert not jr.normalize('brave', {'title': title}, 'now')['relevant']
+
+
+def test_remote_eligibility_reflects_location_restrictions():
+    def eligibility(restrictions):
+        return jr.normalize('himalayas', {'title': 'Developer', 'locationRestrictions': restrictions}, 'now')['indonesia_eligibility']
+    assert 'included' in eligibility(['Indonesia'])
+    assert 'not listed' in eligibility(['United States'])
+    assert 'No country restrictions' in eligibility([])
+    assert eligibility(None) == 'unknown'
