@@ -1,0 +1,499 @@
+# Candidate registry only. enabled sources use bounded API discovery; candidate_only means unintegrated.
+
+[[sources]]
+id = "jobstreet"
+name = "JobStreet"
+domain = "id.jobstreet.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 1
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}", "{role} {geography} software"]
+
+[[sources]]
+id = "linkedin_jobs"
+name = "LinkedIn Jobs"
+domain = "linkedin.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 2
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "glints"
+name = "Glints"
+domain = "glints.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 3
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "kalibrr"
+name = "Kalibrr"
+domain = "kalibrr.id"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 4
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "dealls"
+name = "Dealls"
+domain = "dealls.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 5
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "indeed"
+name = "Indeed"
+domain = "id.indeed.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 6
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "karirhub"
+name = "Karirhub"
+domain = "karirhub.kemnaker.go.id"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 7
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} {geography} site:{domain}"]
+
+[[sources]]
+id = "hiredtoday"
+name = "HiredToday"
+domain = "hiredtoday.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "karir_com"
+name = "Karir.com"
+domain = "karir.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "kitalulus"
+name = "KitaLulus"
+domain = "kitalulus.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "loker_id"
+name = "Loker.id"
+domain = "loker.id"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "topkarir"
+name = "TopKarir"
+domain = "topkarir.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "glassdoor"
+name = "Glassdoor"
+domain = "glassdoor.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "pintarnya"
+name = "Pintarnya"
+domain = "pintarnya.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "jooble"
+name = "Jooble"
+domain = "jooble.org"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "toploker"
+name = "Toploker"
+domain = "toploker.com"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "redy"
+name = "Redy"
+domain = "redy.co.id"
+category = "Indonesian job platform"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "himalayas"
+name = "Himalayas"
+domain = "himalayas.app"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 1
+enabled = true
+discovery_method = "himalayas_api"
+
+[[sources]]
+id = "wellfound"
+name = "Wellfound"
+domain = "wellfound.com"
+category = "International remote platform"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "nodeflair"
+name = "NodeFlair"
+domain = "nodeflair.com"
+category = "International remote platform"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "remoteok"
+name = "Remote OK"
+domain = "remoteok.com"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "weworkremotely"
+name = "We Work Remotely"
+domain = "weworkremotely.com"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "jobgether"
+name = "Jobgether"
+domain = "jobgether.com"
+category = "International remote platform"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "remotive"
+name = "Remotive"
+domain = "remotive.com"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "workingnomads"
+name = "Working Nomads"
+domain = "workingnomads.com"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "remoteco"
+name = "Remote.co"
+domain = "remote.co"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "arc"
+name = "Arc"
+domain = "arc.dev"
+category = "International remote platform"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "yc_jobs"
+name = "Y Combinator Jobs"
+domain = "ycombinator.com"
+category = "International remote platform"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "jobspresso"
+name = "Jobspresso"
+domain = "jobspresso.co"
+category = "International remote platform"
+geographic_focus = "Worldwide remote"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "greenhouse"
+name = "Greenhouse"
+domain = "boards.greenhouse.io"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "lever"
+name = "Lever"
+domain = "jobs.lever.co"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "ashby"
+name = "Ashby"
+domain = "jobs.ashbyhq.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "smartrecruiters"
+name = "SmartRecruiters"
+domain = "jobs.smartrecruiters.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "workable"
+name = "Workable"
+domain = "apply.workable.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "workday"
+name = "Workday"
+domain = "myworkdayjobs.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "bamboohr"
+name = "BambooHR"
+domain = "bamboohr.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "breezyhr"
+name = "Breezy HR"
+domain = "breezy.hr"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "recruitee"
+name = "Recruitee"
+domain = "recruitee.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "teamtailor"
+name = "Teamtailor"
+domain = "teamtailor.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "sap_successfactors"
+name = "SAP SuccessFactors"
+domain = "successfactors.com"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "linkedin_recruiter_posts"
+name = "LinkedIn recruiter posts"
+domain = "linkedin.com"
+category = "Community source"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "threads"
+name = "Threads"
+domain = "threads.net"
+category = "Community source"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "facebook_jobs"
+name = "Facebook job communities"
+domain = "facebook.com"
+category = "Community source"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "github_hiring"
+name = "GitHub hiring repositories"
+domain = "github.com"
+category = "Community source"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "hackernews_hiring"
+name = "Hacker News hiring threads"
+domain = "news.ycombinator.com"
+category = "Community source"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "telegram_jobs"
+name = "Telegram job channels"
+domain = "t.me"
+category = "Community source"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "discord_developer"
+name = "Discord developer communities"
+domain = "discord.com"
+category = "Community source"
+geographic_focus = "International"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "university_careers"
+name = "University career portals"
+domain = "ac.id"
+category = "Community source"
+geographic_focus = "Indonesia"
+priority = 20
+enabled = false
+discovery_method = "candidate_only"
+
+[[sources]]
+id = "company_careers"
+name = "Company career pages"
+domain = "varies by company"
+category = "Company recruitment system"
+geographic_focus = "Company-specific"
+priority = 8
+enabled = true
+discovery_method = "brave_search"
+query_templates = ["{role} Indonesia company careers", "{role} site:jobs.* Indonesia"]

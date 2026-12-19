@@ -1,0 +1,21 @@
+# Fictional baseline profile for examples only. Customize before using Job Radar.
+# Put personal settings in the ignored config/candidate.local.toml override.
+primary_roles = ["Backend Developer"]
+secondary_roles = ["Frontend Developer"]
+preferred_role_categories = ["backend", "general_software"]
+secondary_role_categories = ["frontend"]
+excluded_role_categories = ["non_development", "ai_training", "native_mobile"]
+preferred_technologies = ["Python"]
+additional_technologies = ["SQL"]
+professional_technologies = []
+personal_project_technologies = []
+experience_years = "unknown"
+seniority = ["junior", "associate", "mid_level"]
+employment = ["Full Time", "Contract"]
+work_arrangements = ["Remote", "Hybrid", "On-site"]
+candidate_timezone = "UTC"
+primary_geography = ["Indonesia"]
+secondary_geography = ["Worldwide"]
+salary_required = false
+available_working_hours = "unknown"
+freshness_days = 14
