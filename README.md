@@ -1,25 +1,59 @@
-# Job Radar POC
+# Job Radar POC v2
 
-A bounded, personal job discovery experiment. It uses the Brave Web Search API and Himalayas public search API; it never scrapes job sites. Python 3.12 or newer is required.
+A small Python CLI that finds job leads through bounded Brave Search requests and Himalayas' documented public search API. It does not scrape recruitment websites or claim candidate registry entries are integrated. Search results are leads requiring verification.
 
 ## Setup
 
+Python 3.12+ is required. With Miniconda:
+
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -e '.[dev]'
+conda env create -f environment.yml
+conda activate job-radar
+python -m pip install -e '.[dev]'
 ```
 
-Create `.env` in the project root with `BRAVE_API_KEY=your_key`. Do not share or commit the key. A missing key skips Brave and is reported as an error. Himalayas requires no key. On Debian, install the matching `python3-venv` package if virtual environment creation fails.
+Create `.env` with `BRAVE_API_KEY=your_key` for live search. Do not share or commit it. Himalayas needs no key. The editable installation provides the `job-radar` command.
 
-## Run
+## Commands
 
 ```sh
-job-radar --dry-run  # no network requests or API credits; writes empty outputs
-job-radar            # live experiment, up to 8 Brave + 3 Himalayas requests
+job-radar --plan                              # print plan; no requests
+job-radar --plan --source kalibrr             # plan one enabled source
+job-radar --dry-run                           # write empty outputs; no requests
+job-radar --max-brave-requests 8              # live discovery (requires Brave key)
+job-radar --source kalibrr                   # live source-specific Brave search
+job-radar --replay output --output-dir replay # offline reprocess raw Brave/Himalayas JSON
 pytest
 ```
 
-Each run overwrites `output/brave.json`, `output/himalayas.json`, `output/jobs.json`, and `output/report.md`. Use `--output-dir PATH` to choose a different directory; do not commit outputs. A live run makes one request per fixed query, no pagination or retries, with a 15-second timeout. The CLI exits nonzero if any collection errors occur. Request counts are attempts, not necessarily billable calls; consult the provider dashboard for billing. The raw files wrap each successful response with its query; failures are listed in the report.
+`--plan` and `--dry-run` use zero API requests. Live runs use at most 8 Brave requests and 3 Himalayas requests by default. One Brave query is sent per request, with a 15-second timeout and no retries or pagination. A Brave request is estimated as one API credit; actual billing must be confirmed in the provider dashboard. Himalayas query filters are `country=Indonesia`, entry/junior/mid seniority, full-time/contract, recent sort, and page 1, as described in its [official API reference](https://himalayas.app/docs/remote-jobs-api). Himalayas `pubDate` is last updated, not posting date.
 
-Brave uses country ID and a one-week page freshness filter. Himalayas searches remote roles globally without a country filter, using recent sort. Applicant country and timezone restrictions still apply and must be checked. Only first pages are sampled. See the [Brave Web Search documentation](https://api-dashboard.search.brave.com/documentation/services/web-search) and [Himalayas API documentation](https://himalayas.app/api). Results and relevance are candidates for manual review, not verified job matches. Himalayas `pubDate` denotes last update, not posting date, so posting dates remain unknown; Brave search dates are not posting dates either. Complete descriptions mean the source supplied its full-description field, not that an independent completeness check was made. Remote jobs can have country and timezone restrictions. URL deduplication is conservative and may miss duplicate vacancies on different sites or combine tracking-query variants. The report includes snippets and descriptions for subsequent assessment; respect source terms when sharing it.
+Each run writes `brave.json`, `himalayas.json`, `jobs.json`, and `report.md` to `--output-dir` (default `output/`). Raw files are preserved during replay; replay requires `brave.json` and `himalayas.json` in its input directory and does not make requests. Choose an output directory separate from the input to keep the original dataset untouched. Do not commit generated or personal output files.
+
+## Configuration
+
+- `config/sources.toml` is the editable registry. It includes requested candidate platforms, ATS, and communities. Most are `candidate_only`, disabled, and not verified/integrated. `brave_search` uses Brave as a discovery provider; it is not a platform integration. `himalayas_api` is the only direct job source API. Only explicitly enabled sources are used.
+- `config/candidate.toml` contains location, roles, technologies, seniority, employment, and work preferences. Salary is not a filter. Technologies add ranking points rather than being mandatory.
+- `--config` and `--profile` select alternate TOML files. Source IDs are validated; malformed TOML, duplicate IDs, unsupported discovery methods, invalid request limits, and unknown sources are rejected.
+
+## Search planning and ranking
+
+The planner interleaves role, technology, Indonesia, remote eligibility, and platform queries, then deterministically rotates the ordered query pool by UTC day. Source priority orders platform-specific queries. `--source ID` selects one enabled Brave-discovered source. The request cap cannot exceed 8.
+
+Results are classified as an individual vacancy, generic job search page, company career listing, recruitment content, or unknown. Potential career/search pages remain visible as leads. Location classification distinguishes Indonesia-based, explicitly Indonesia-eligible remote, worldwide remote, unknown-eligibility remote, explicitly ineligible, and unknown location. Remote alone does not mean eligible. Seniority and role checks distinguish unrelated engineering, support, management, and preferred software roles; Indonesian titles ending in “Staff” are not automatically treated as Staff Engineer.
+
+Rule-based relevance scoring is deterministic and reports reasons and exclusions. Relevance is separate from information confidence. Explicitly ineligible jobs, clearly unsuitable roles/seniority, generic pages, and records without an original URL cannot be recommended. Unknown role or eligibility evidence is flagged for verification. Scores are not hiring probabilities or CV match percentages. No LLM is used.
+
+URL normalization removes known tracking parameters but retains job-identifying query parameters. Duplicate merging uses normalized URLs, vacancy IDs, or the conservative combination of company, title, and location. Alternative URLs and source provenance are retained. No cross-run database is used.
+
+## Source coverage
+
+Enabled discovery currently consists of Brave web search over prioritized Indonesian job platforms and company career pages plus Himalayas' API. Registered candidates include JobStreet, LinkedIn Jobs, Glints, Kalibrr, Dealls, Indeed, Karirhub, other Indonesian/international boards, named ATS providers, community sources, and university portals. The registry deliberately does not imply access, permission, current domain verification, or integration for disabled candidates. Domain names are search hints only; review source terms and each platform's current public URL before enabling new entries. No direct integrations or restricted-site scraping are implemented.
+
+## Limitations
+
+- Brave snippets often lack company, location, restrictions, and posting date. Search freshness and indexing dates are never represented as posting dates.
+- Himalayas' country restrictions and timezones must be checked against the listing; its `pubDate` is an update timestamp.
+- Keyword classification cannot fully interpret descriptions or nuanced work-authorization requirements.
+- Search result quality and source index coverage are external. No minimum number of recommendations is forced.
+- Costs and request counts are estimates; inspect provider usage dashboards.
