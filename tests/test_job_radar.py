@@ -92,11 +92,11 @@ def test_vacancy_classification_and_leads():
 
 
 def test_geography_and_seniority_classification():
-    assert jr.classify_seniority('IT Programmer Staff', None)[0] == 'compatible'
-    assert jr.classify_seniority('Backend Developer Staff', None)[0] == 'compatible'
-    assert jr.classify_seniority('Principal Software Engineer', None)[0] == 'ambiguous'
-    assert jr.classify_seniority('Engineering Manager', None)[0] == 'excluded'
-    assert jr.classify_role('Mechanical Engineer')[0] == 'excluded'
+    assert jr.classify_seniority('IT Programmer Staff', None)[0] == 'unknown'
+    assert jr.classify_seniority('Backend Developer Staff', None)[0] == 'unknown'
+    assert jr.classify_seniority('Principal Software Engineer', None)[0] == 'principal'
+    assert jr.classify_seniority('Engineering Manager', None)[0] == 'management'
+    assert jr.classify_role('Mechanical Engineer')[0] == 'non_development'
     raw = {'brave': [], 'himalayas': [{'response': {'jobs': [
         {'title':'Developer','guid':'https://himalayas.app/jobs/1','locationRestrictions':['United States']},
         {'title':'Developer','guid':'https://himalayas.app/jobs/2','locationRestrictions':[]},
@@ -120,8 +120,10 @@ def test_url_normalization_and_conservative_fingerprint_dedup():
     dupe = {**base,'source':['himalayas'],'source_ids':['himalayas'],'original_job_url':'https://two.example/role/7'}
     unrelated = {**base,'company':'Other Co','original_job_url':'https://three.example/jobs/9'}
     result = jr.deduplicate([base,dupe,unrelated])
-    assert len(result) == 2 and result[0]['source_ids'] == ['jobstreet','himalayas']
-    assert result[0]['alternative_urls'] == ['https://two.example/role/7']
+    assert len(result) == 3 and result[0]['potential_duplicate_group'] == result[1]['potential_duplicate_group']
+    same = jr.deduplicate([{**base,'description':'Build backend APIs using Python and Django.'},{**dupe,'description':'Build backend APIs using Python and Django.'}])
+    assert len(same) == 1 and same[0]['source_ids'] == ['jobstreet','himalayas']
+    assert same[0]['alternative_urls'] == ['https://two.example/role/7']
 
 
 def test_offline_replay_reprocesses_without_network(tmp_path, monkeypatch):
@@ -137,8 +139,63 @@ def test_offline_replay_reprocesses_without_network(tmp_path, monkeypatch):
 def test_report_has_actionable_sections():
     jobs, totals = jr.process({'brave': [], 'himalayas': []}, 'now')
     text = jr.report(jobs, totals, [], {'brave':0,'himalayas':0}, 0.1, 'offline replay')
-    for section in ('Source coverage','Recommended opportunities','Opportunities requiring verification','Exclusions','Generic career-page leads','Limitations'):
+    for section in ('Source coverage','Primary recommendations','Opportunities requiring verification','Exclusions','Generic career-page leads','Known limitations'):
         assert section in text
+
+
+def test_conflicting_residency_and_timezone_override_worldwide():
+    base={'title':'Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/1','locationRestrictions':[],
+          'description':'Remote worldwide. Candidates must be located within 3 hours of UK time.'}
+    job=jr.normalize('himalayas',base,'now')
+    assert job['indonesia_eligibility']=='explicitly ineligible'
+    assert jr.score(job)['recommendation_category']=='Excluded'
+    tz=jr.normalize('himalayas',{**base,'guid':'https://himalayas.app/jobs/2','description':'Global remote','timezoneRestrictions':[-5,-4]},'now')
+    assert tz['indonesia_eligibility']=='explicitly ineligible'
+
+
+def test_requirements_are_separated_from_context_and_unknown_candidate_skills():
+    job=jr.normalize('himalayas',{'title':'Android Engineer','companyName':'Acme','guid':'https://himalayas.app/jobs/android',
+      'locationRestrictions':[],'seniority':['Mid-level'],
+      'description':'Required production Kotlin and Jetpack Compose. TypeScript is used in a separate web team.'},'now')
+    assert job['role_category']=='native_mobile'
+    requirements={x['technology']:x['level'] for x in job['qualification_requirements']}
+    assert requirements['Kotlin']=='mandatory' and requirements['Jetpack Compose']=='mandatory'
+    assert requirements['TypeScript']=='contextual'
+    assert jr.score(job)['recommendation_category']=='Excluded'
+    assert jr.score(job)['qualification_alignment']=='unknown'
+
+
+def test_ai_training_seniority_and_requirement_evidence_gate_recommendations():
+    training=jr.normalize('himalayas',{'title':'Backend C#/.NET Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/train',
+      'locationRestrictions':[],'seniority':['Mid-level'],'description':'Help train next-generation AI systems. Expert-level proficiency in C# and .NET required.'},'now')
+    assert training['role_category']=='ai_training'
+    assert jr.score(training)['recommendation_category']=='Excluded'
+    senior=jr.normalize('himalayas',{'title':'Senior Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/senior',
+      'locationRestrictions':['Indonesia'],'description':'Python preferred.'},'now')
+    assert senior['seniority_status']=='senior'
+    assert jr.score(senior)['recommendation_category']=='Excluded'
+
+
+def test_alternative_technology_and_experience_unknown_are_reported():
+    reqs=jr.extract_requirements('Must have Java or Python. At least 5 years of experience preferred.')
+    assert any('alternative_group' in r for r in reqs if r['technology'] in {'Java','Python'})
+    j=jr.normalize('himalayas',{'title':'Junior Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/junior',
+      'locationRestrictions':['Indonesia'],'seniority':['Junior'],'description':'Minimum 5 years of experience required. Python required.'},'now')
+    scored=jr.score(j)
+    assert 'verify mandatory minimum of 5 years' in ' '.join(scored['verification_requirements'])
+    assert scored['recommendation_category']=='Requires verification'
+    profile=jr.load_profile()
+    profile['professional_technologies']=['Python']
+    qualified=jr.normalize('himalayas',{'title':'Junior Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/alt',
+      'locationRestrictions':['Indonesia'],'seniority':['Junior'],'description':'Java or Python is required.'},'now',profile=profile)
+    assert jr.score(qualified,profile)['qualification_alignment']=='confirmed'
+
+
+def test_distinct_role_types_do_not_enter_primary_recommendations():
+    for title, expected in [('AI Training Specialist','ai_training'),('Not a Developer Job - Prompt Evaluator','ai_training'),('Mechanical Engineer','non_development')]:
+        job=jr.normalize('brave',{'title':title,'url':'https://example.com/job/1','description':'evaluate model answers'},'now')
+        assert job['role_category']==expected
+        assert jr.score(job)['recommendation_category']=='Excluded'
 
 
 def test_himalayas_uses_minimal_v1_parameters():
@@ -175,8 +232,8 @@ def test_default_allocation_rotates_sources_and_roles_for_14_days():
         plan=jr.plan_search(sources,max_brave_requests=8,day=day)
         assert len(plan)==8
         assert sum(p['source_id'] is None for p in plan)==2
-        assert sum(p['query_type']=='priority_platform' for p in plan)==4
-        assert sum(p['query_type']=='secondary_platform' for p in plan)==2
+        assert sum(p['query_type']=='priority_platform' for p in plan)==5
+        assert sum(p['query_type']=='secondary_platform' for p in plan)==1
         assert all(p['source_id'] is None or next(s for s in sources if s['id']==p['source_id'])['enabled'] for p in plan)
         seen_priority.update(p['source_id'] for p in plan if p['source_id'] in priority)
         seen_secondary.update(p['source_id'] for p in plan if p['source_id'] in secondary)

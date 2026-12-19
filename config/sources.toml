@@ -535,5 +535,5 @@ query_templates = ["{role} Indonesia company careers"]
 
 [search_allocation]
 general = 2
-priority = 4
-secondary = 2
+priority = 5
+secondary = 1
