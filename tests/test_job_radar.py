@@ -371,3 +371,30 @@ def test_source_coverage_report_separates_registry_query_and_actual_results():
     text=jr.report(jobs,totals,[],{'brave':1,'himalayas':0},0.1,'offline replay',sources=jr.load_sources(),queried_sources={'general':1})
     assert 'LinkedIn Jobs (`linkedin_jobs`; enabled) | 0 | 1 |' in text
     assert 'General role query target | 1' in text
+
+
+def test_report_accounts_for_relevant_and_non_relevant_verification_vacancies():
+    from copy import deepcopy
+    jobs=[]
+    for index in range(57):
+        jobs.append({"title":f"Vacancy {index}","company":"Example","vacancy_status":"individual vacancy",
+                     "recommendation_category":"Requires verification" if index < 16 else "Excluded",
+                     "relevant_vacancy":index == 0,"verification_requirements":["check location"],
+                     "exclusion_reasons":["not relevant"] if index >= 16 else [],"original_job_url":f"https://example.com/{index}"})
+    text=jr.report(jobs,{"brave":0,"himalayas":0,"greenhouse":17,"lever":40,"ashby":0},[],{"brave":0,"himalayas":0,"ats":0},0,"offline replay")
+    assert "Relevant opportunities requiring verification: 1" in text
+    assert "Non-relevant vacancies requiring verification: 15" in text
+    assert "Vacancy dispositions accounted for: 57 / 57" in text
+    assert text.count("Vacancy 0 — Example") >= 1
+
+
+def test_distinct_same_source_vacancy_ids_are_retained_as_potential_duplicates():
+    base={"company":"Xperteez Technology","title":"Sr. Full-Stack Software Engineer | Remote - Contract",
+          "location":"Global, remote","source":["himalayas"],"source_ids":["himalayas"],
+          "description":"Full stack engineer. Build and maintain production systems with Python and React. Flexible contract role.",
+          "vacancy_status":"individual vacancy"}
+    first={**base,"vacancy_id":"https://himalayas.app/jobs/111","original_job_url":"https://himalayas.app/jobs/111"}
+    second={**base,"vacancy_id":"https://himalayas.app/jobs/222","original_job_url":"https://himalayas.app/jobs/222"}
+    result=jr.deduplicate([first,second])
+    assert len(result)==2
+    assert result[0]["potential_duplicate_group"] == result[1]["potential_duplicate_group"]

@@ -29,7 +29,7 @@ def load_companies(path):
         raise ValueError("companies.toml must define [[companies]] entries")
     ids = set()
     for company in companies:
-        required = ("id", "company_id", "name", "website_url", "careers_page_url", "ats_provider", "board_identifier", "priority", "enabled", "verification_status", "verification_evidence")
+        required = ("id", "company_id", "name", "website_url", "careers_page_url", "ats_provider", "board_identifier", "priority", "enabled", "verification_status", "verification_evidence", "verification_date")
         if any(key not in company for key in required):
             raise ValueError("Each company board needs all registry fields")
         if company["id"] in ids:
@@ -58,6 +58,8 @@ def load_companies(path):
                 raise ValueError(f"{url_key} must be an HTTPS URL for {company['id']}")
         if not isinstance(company["verification_evidence"], list):
             raise ValueError(f"verification_evidence must be an array for {company['id']}")
+        if not isinstance(company["verification_date"], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", company["verification_date"]):
+            raise ValueError(f"verification_date must be YYYY-MM-DD for {company['id']}")
     return sorted(companies, key=lambda item: (item["priority"], item["id"]))
 
 
@@ -70,9 +72,29 @@ def plan_ats(companies, max_requests=MAX_ATS_REQUESTS, provider=None, company=No
                and (not company or company in (c["id"], c["company_id"]))]
     if company and not any(company in (c["id"], c["company_id"]) for c in companies):
         raise ValueError(f"Unknown company or board: {company}")
+    if max_requests == 0:
+        return []
     if day is None:
         day=datetime.now(timezone.utc).date().toordinal()
-    if enabled:
+    if enabled and len(enabled) > max_requests:
+        # Deterministic weighted calendar: ranks receive decreasing frequency,
+        # while each board still has at least one slot in the repeating cycle.
+        ranked=sorted(enabled,key=lambda item:(item["priority"],item["id"]))
+        count=len(ranked)
+        priorities=sorted({entry["priority"] for entry in ranked})
+        weights={priority:max(1,(count + priorities.index(priority)) // (priorities.index(priority)+1)) for priority in priorities}
+        schedule=[]
+        for layer in range(max(weights.values())):
+            schedule.extend(entry for entry in ranked if weights[entry["priority"]] > layer)
+        offset=(day * max_requests) % len(schedule)
+        ordered=[]; seen=set()
+        for step in range(len(schedule)):
+            entry=schedule[(offset+step)%len(schedule)]
+            if entry["id"] not in seen:
+                ordered.append(entry); seen.add(entry["id"])
+                if len(ordered)==max_requests: break
+        enabled=ordered
+    elif enabled:
         offset = day % len(enabled)
         enabled = enabled[offset:] + enabled[:offset]
     # One request per board on the first page; Lever pagination consumes the same budget in collect_ats.
@@ -94,6 +116,27 @@ def _text(value):
     if not isinstance(value, str):
         return None
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", value))).strip() or None
+
+
+def _lever_description(item):
+    """Combine distinct Lever description sections while avoiding HTML/plain duplicates."""
+    sections = []
+    for label, key in (("Overview", "descriptionPlain"), ("Role description", "descriptionBodyPlain"),
+                       ("Opening", "openingPlain"), ("Responsibilities and qualifications", None),
+                       ("Additional information", "additionalPlain")):
+        if key:
+            value = _text(item.get(key))
+        else:
+            parts = []
+            for entry in item.get("lists") or []:
+                if isinstance(entry, dict):
+                    heading = _text(entry.get("text"))
+                    content = _text(entry.get("content"))
+                    if heading or content: parts.append(" — ".join(x for x in (heading, content) if x))
+            value = "\n".join(parts) or None
+        if value and all(value not in prior and prior not in value for _, prior in sections):
+            sections.append((label, value))
+    return "\n\n".join(f"{label}:\n{value}" for label, value in sections) or _text(item.get("description"))
 
 
 def normalize(provider, item, company, collected_at):
@@ -121,13 +164,15 @@ def normalize(provider, item, company, collected_at):
     elif provider == "lever":
         cats = item.get("categories") or {}
         locations = cats.get("allLocations") or ([cats.get("location")] if cats.get("location") else [])
-        common.update({"title": _text(item.get("text")), "description": _text(item.get("descriptionPlain") or item.get("description") or item.get("descriptionBody")),
+        common.update({"title": _text(item.get("text")), "description": _lever_description(item),
                        "location": ", ".join(locations) or None, "original_job_url": item.get("hostedUrl"),
                        "application_url": item.get("applyUrl"), "employment_type": cats.get("commitment"),
                        "work_arrangement": item.get("workplaceType"),
                        "department": cats.get("department"), "team": cats.get("team"),
                        "structured_location_country": item.get("country"),
-                       "raw_provider_fields": {"country": item.get("country"), "workplaceType": item.get("workplaceType")}})
+                       "raw_provider_fields": {"country": item.get("country"), "workplaceType": item.get("workplaceType"),
+                           "description_section_fields": [key for key in ("descriptionPlain", "descriptionBodyPlain", "openingPlain", "lists", "additionalPlain") if item.get(key)]},
+                       "description_completeness": "complete" if item.get("descriptionBodyPlain") and (item.get("lists") or item.get("additionalPlain")) else "partial" if any(item.get(key) for key in ("descriptionPlain", "descriptionBodyPlain", "openingPlain", "lists", "additionalPlain")) else "missing"})
     elif provider == "ashby":
         locations = [item.get("location")] + [x.get("location") for x in item.get("secondaryLocations", []) if isinstance(x, dict)]
         common.update({"title": _text(item.get("title")), "description": _text(item.get("descriptionPlain") or item.get("descriptionHtml")),
@@ -140,8 +185,9 @@ def normalize(provider, item, company, collected_at):
                        "raw_provider_fields": {"publishedAt_semantics": "last published", "publishedAt": item.get("publishedAt"), "isRemote": item.get("isRemote")}})
     else:
         raise ValueError(f"Unknown ATS provider: {provider}")
-    common["description_completeness"] = "complete" if common["description"] else "missing"
-    common["indonesia_eligibility"] = "unknown location" if not common["location"] else "remote with unknown eligibility" if str(common["work_arrangement"] or "").lower() in {"remote", "hybrid"} else "unknown location"
+    if provider != "lever":
+        common["description_completeness"] = "complete" if common["description"] else "missing"
+    common["indonesia_eligibility"] = "unknown location" if not common["location"] else "remote with unknown eligibility" if str(common["work_arrangement"] or "").lower() == "remote" else "unknown location"
     return common
 
 

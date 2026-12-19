@@ -14,6 +14,7 @@ priority = 1
 enabled = true
 verification_status = "verified"
 verification_evidence = ["https://www.xendit.co/en/careers", "https://job-boards.greenhouse.io/xendit"]
+verification_date = "2026-12-19"
 
 [[companies]]
 id = "nium-lever"
@@ -28,6 +29,7 @@ priority = 2
 enabled = true
 verification_status = "verified"
 verification_evidence = ["https://www.nium.com/careers", "https://jobs.lever.co/nium"]
+verification_date = "2026-12-19"
 
 [[companies]]
 id = "bjak-ashby"
@@ -42,3 +44,124 @@ priority = 3
 enabled = false
 verification_status = "provider_restriction_review"
 verification_evidence = ["https://jobs.ashbyhq.com/bjakcareer", "https://developers.ashbyhq.com/docs/integration-partners"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "straitsx-greenhouse"
+company_id = "straitsx"
+name = "StraitsX"
+website_url = "https://www.straitsx.com/"
+careers_page_url = "https://job-boards.greenhouse.io/straitsx"
+ats_provider = "greenhouse"
+board_identifier = "straitsx"
+geographic_focus = ["Indonesia", "Southeast Asia"]
+priority = 3
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://www.straitsx.com/", "https://job-boards.greenhouse.io/straitsx/jobs/5057910101"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "dkatalis-greenhouse"
+company_id = "dkatalis"
+name = "DKatalis"
+website_url = "https://www.dkatalis.com/"
+careers_page_url = "https://job-boards.greenhouse.io/dkatalislabs"
+ats_provider = "greenhouse"
+board_identifier = "dkatalislabs"
+geographic_focus = ["Indonesia", "Southeast Asia"]
+priority = 4
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://www.dkatalis.com/", "https://job-boards.greenhouse.io/dkatalislabs"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "doit-greenhouse"
+company_id = "doit"
+name = "DoiT"
+website_url = "https://www.doit.com/"
+careers_page_url = "https://careers.doit.com/"
+ats_provider = "greenhouse"
+board_identifier = "doitintl"
+geographic_focus = ["International remote", "Indonesia"]
+priority = 5
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://careers.doit.com/", "https://job-boards.greenhouse.io/doitintl"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "amarbank-lever"
+company_id = "amarbank"
+name = "Amar Bank"
+website_url = "https://amarbank.co.id/"
+careers_page_url = "https://amarbank.co.id/karir"
+ats_provider = "lever"
+board_identifier = "amarbank"
+geographic_focus = ["Indonesia"]
+priority = 6
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://amarbank.co.id/karir", "https://jobs.lever.co/amarbank/2eccf380-d970-4554-a03e-de3ac0c960d6"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "ninjaone-greenhouse"
+company_id = "ninjaone"
+name = "NinjaOne"
+website_url = "https://www.ninjaone.com/"
+careers_page_url = "https://www.ninjaone.com/careers/"
+ats_provider = "greenhouse"
+board_identifier = "ninjaone"
+geographic_focus = ["International", "Indonesia"]
+priority = 7
+enabled = false
+verification_status = "provider_mismatch_review"
+verification_evidence = ["https://www.ninjaone.com/careers/ (current page identifies Jobvite; Greenhouse evidence is a user-supplied vacancy URL)", "https://job-boards.greenhouse.io/ninjaone/jobs/4463695009"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "goto-lever"
+company_id = "gotogroup"
+name = "GoTo Group"
+website_url = "https://www.gotocompany.com/"
+careers_page_url = "https://jobs.lever.co/GoToGroup"
+ats_provider = "lever"
+board_identifier = "GoToGroup"
+geographic_focus = ["Indonesia"]
+priority = 8
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://jobs.lever.co/GoToGroup (employer states it uses its official channels, including company websites)", "https://www.gotocompany.com/"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "agoda-greenhouse"
+company_id = "agoda"
+name = "Agoda"
+website_url = "https://www.agoda.com/"
+careers_page_url = "https://careersatagoda.com/"
+ats_provider = "greenhouse"
+board_identifier = "agoda"
+geographic_focus = ["Indonesia", "Southeast Asia", "International"]
+priority = 9
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://careersatagoda.com/", "https://job-boards.greenhouse.io/agoda (board directs applicants to careersatagoda.com and permits direct Greenhouse applications)"]
+verification_date = "2026-12-19"
+
+[[companies]]
+id = "gitlab-greenhouse"
+company_id = "gitlab"
+name = "GitLab"
+website_url = "https://about.gitlab.com/"
+careers_page_url = "https://about.gitlab.com/jobs/"
+ats_provider = "greenhouse"
+board_identifier = "gitlab"
+geographic_focus = ["International remote"]
+priority = 10
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://about.gitlab.com/jobs/", "https://job-boards.greenhouse.io/gitlab/"]
+verification_date = "2026-12-19"

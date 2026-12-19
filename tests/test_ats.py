@@ -16,7 +16,7 @@ def company(provider, identifier, board, enabled=True):
             "website_url": "https://example.test", "careers_page_url": "https://example.test/careers",
             "ats_provider": provider, "board_identifier": board, "geographic_focus": ["Indonesia"],
             "priority": 1, "enabled": enabled, "verification_status": "verified",
-            "verification_evidence": ["https://example.test/careers", "https://example.test/jobs"]}
+            "verification_evidence": ["https://example.test/careers", "https://example.test/jobs"], "verification_date": "2026-12-19"}
 
 
 def read_fixture(provider):
@@ -33,7 +33,7 @@ def test_company_registry_and_enabled_validation(tmp_path):
 def write_registry(tmp_path):
     path = tmp_path / "companies.toml"
     # A compact valid TOML writer for the validation path under test.
-    path.write_text('''[[companies]]\nid="bad"\ncompany_id="bad"\nname="Bad"\nwebsite_url="https://example.test"\ncareers_page_url="https://example.test/careers"\nats_provider="greenhouse"\nboard_identifier=""\ngeographic_focus=["Indonesia"]\npriority=1\nenabled=true\nverification_status="unverified"\nverification_evidence=[]\n''')
+    path.write_text('''[[companies]]\nid="bad"\ncompany_id="bad"\nname="Bad"\nwebsite_url="https://example.test"\ncareers_page_url="https://example.test/careers"\nats_provider="greenhouse"\nboard_identifier=""\ngeographic_focus=["Indonesia"]\npriority=1\nenabled=true\nverification_status="unverified"\nverification_evidence=[]\nverification_date="2026-12-19"\n''')
     return path
 
 
@@ -49,7 +49,7 @@ def test_public_request_plans_and_pagination_parameters(tmp_path):
 
 def write_bad_board_registry(tmp_path):
     path=tmp_path/"invalid-board.toml"
-    path.write_text('''[[companies]]\nid="bad"\ncompany_id="bad"\nname="Bad"\nwebsite_url="https://example.test"\ncareers_page_url="https://example.test/careers"\nats_provider="greenhouse"\nboard_identifier="../../jobs"\ngeographic_focus=["Indonesia"]\npriority=1\nenabled=false\nverification_status="unverified"\nverification_evidence=[]\n''')
+    path.write_text('''[[companies]]\nid="bad"\ncompany_id="bad"\nname="Bad"\nwebsite_url="https://example.test"\ncareers_page_url="https://example.test/careers"\nats_provider="greenhouse"\nboard_identifier="../../jobs"\ngeographic_focus=["Indonesia"]\npriority=1\nenabled=false\nverification_status="unverified"\nverification_evidence=[]\nverification_date="2026-12-19"\n''')
     return path
 
 
@@ -78,6 +78,60 @@ def test_provider_fixture_normalization_preserves_fields_and_date_semantics(prov
         assert "not labeled a posting date" in normalized["timestamp_semantics"]
 
 
+def test_lever_country_workplace_employment_and_staff_normalization():
+    profile = jr.load_profile()
+    common = {"title":"Staff Software Engineer", "company":"Nium", "description":"Build software.",
+              "location":"Jakarta", "work_arrangement":"hybrid", "employment_type":"Full-time",
+              "structured_location_country":"ID", "original_job_url":"https://jobs.lever.co/nium/1",
+              "vacancy_id":"1", "provider":"lever"}
+    normalized = jr.normalize("lever", common, "today", profile=profile)
+    assert normalized["work_arrangement"] == "Hybrid"
+    assert normalized["employment_type"] == "Full Time"
+    assert normalized["indonesia_eligibility"] == "Indonesia-based"
+    assert normalized["seniority_status"] == "staff"
+    scored = jr.score(normalized, profile)
+    assert scored["recommendation_category"] == "Excluded"
+    assert not scored["relevant_vacancy"]
+
+    common.update(location="Mumbai", structured_location_country="IN", title="Backend Developer", seniority="Junior")
+    foreign_hybrid = jr.normalize("lever", common, "today", profile=profile)
+    assert foreign_hybrid["indonesia_eligibility"] == "explicitly ineligible"
+    assert foreign_hybrid["work_arrangement"] == "Hybrid"
+    status, _, verification = jr._eligibility("lever", {"structured_location_country":"ID", "description":""}, "Jakarta", False, profile)
+    assert status == "Indonesia-based" and not any("authorization" in x for x in verification)
+    _, _, verification = jr._eligibility("lever", {"structured_location_country":"ID", "description":"Must have Indonesian work authorization."}, "Jakarta", False, profile)
+    assert any("vacancy location does not establish candidate authorization" in x for x in verification)
+
+
+def test_full_time_employment_and_non_development_titles():
+    profile = jr.load_profile()
+    item = {"title":"Backend Developer", "company":"Example", "description":"", "location":"Jakarta",
+            "work_arrangement":"On-site", "employment_type":"Full-time", "structured_location_country":"ID",
+            "original_job_url":"https://jobs.lever.co/example/1", "vacancy_status":"individual vacancy"}
+    job = jr.normalize("lever", item, "today", profile=profile)
+    result = jr.score(job, profile)
+    assert job["employment_type"] == "Full Time"
+    assert "employment type compatibility needs review" not in result["verification_requirements"]
+    assert jr.classify_role("Sales Operations Analyst")[0] == "non_development"
+    assert jr.classify_role("Business Development Associate")[0] == "non_development"
+
+
+def test_go_to_market_is_not_detected_as_go_technology():
+    assert "Go" not in {r["technology"] for r in jr.extract_requirements("Go-to-Market strategy with sales teams.")}
+
+
+def test_lever_description_combines_structured_sections_from_saved_live_response():
+    path = Path(__file__).parents[1] / "output" / "poc-v3-live-lever-retry" / "lever.json"
+    if not path.exists(): pytest.skip("Saved POC v3 Lever response is unavailable")
+    data = json.loads(path.read_text())
+    item = data[0]["response"][0]
+    normalized = ats.normalize("lever", item, {"company_id":"nium", "name":"Nium"}, "offline")
+    assert "Sales Operations Analyst" in normalized["description"]
+    assert "Key Responsibilities" in normalized["description"]
+    assert "What we offer at Nium" in normalized["description"]
+    assert normalized["description_completeness"] == "complete"
+
+
 def test_empty_and_malformed_responses_are_distinguished():
     assert ats.response_items("greenhouse", {"jobs": []}) == []
     assert ats.response_items("lever", []) == []
@@ -95,6 +149,20 @@ def test_company_selection_rotation_disabled_and_budget():
     assert all(x["company"]["id"] != "disabled" for x in day_a)
     assert len(ats.plan_ats(companies, 2, company="c8")) == 1
     with pytest.raises(ValueError): ats.plan_ats(companies, 11)
+    assert ats.plan_ats(companies, 0) == []
+
+
+def test_weighted_company_rotation_favors_priority_without_starving_lower_boards():
+    companies=[company("greenhouse",f"c{i}",f"b{i}") for i in range(12)]
+    for index, entry in enumerate(companies): entry["priority"]=index+1
+    from collections import Counter
+    counts=Counter()
+    for day in range(14):
+        plan=ats.plan_ats(companies,3,day=day)
+        assert len(plan)==3
+        counts.update(p["company"]["id"] for p in plan)
+    assert all(counts[f"c{i}"] > 0 for i in range(12))
+    assert counts["c0"] > counts["c11"]
 
 
 def test_collection_failure_isolated_and_budget_counts_requests():
