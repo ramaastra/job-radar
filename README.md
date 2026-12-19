@@ -1,4 +1,4 @@
-# Job Radar POC v2
+# Job Radar POC v2.2
 
 A small Python CLI that finds job leads through bounded Brave Search requests and Himalayas' documented public search API. It does not scrape recruitment websites or claim candidate registry entries are integrated. Search results are leads requiring verification.
 
@@ -37,17 +37,29 @@ Each run writes `brave.json`, `himalayas.json`, `jobs.json`, and `report.md` to 
 - `config/candidate.toml` contains location, roles, technologies, seniority, employment, and work preferences. Salary is not a filter. Technologies add ranking points rather than being mandatory.
 - `--config` and `--profile` select alternate TOML files. Source IDs are validated; malformed TOML, duplicate IDs, unsupported discovery methods, invalid request limits, and unknown sources are rejected.
 
-## Search planning and ranking
+## Search planning and recommendation accuracy
 
-The default eight-query allocation is 2 general role queries, 4 priority platform queries, and 2 secondary platform queries. Priority sources rotate by four positions each simulated UTC date; secondary sources rotate by three. This provides all enabled priority sources dedicated coverage within seven dates and cycles enabled secondary platforms across dates. Role terms rotate in general and platform queries. If a tier has too few enabled sources, its unused slots are redistributed. Budgets above 8 are capped at 8; smaller budgets take general slots first, then priority, then secondary. `--source ID` selects one enabled Brave source independently of tier allocation.
+The default eight-query allocation is 2 general role queries, 5 priority platform queries, and 1 rotating secondary platform query to favor Indonesian platforms and company career pages while retaining secondary-source coverage. Priority sources rotate by four positions each simulated UTC date; secondary sources rotate by three. This provides all enabled priority sources dedicated coverage within seven dates and cycles enabled secondary platforms across dates. Role terms rotate in general and platform queries. If a tier has too few enabled sources, its unused slots are redistributed. Budgets above 8 are capped at 8; smaller budgets take general slots first, then priority, then secondary. `--source ID` selects one enabled Brave source independently of tier allocation.
 
 Brave documents the `site:` query operator; all configured platform templates use an explicit domain restriction except the generic company-career query. The `site:jobs.*` wildcard form is not used. Individual-vacancy URL patterns are configured only for observed paths (LinkedIn, JobStreet, Glints, Kalibrr, Dealls, Indeed); unrecognized paths stay unknown rather than being guessed as vacancies. Result source attribution uses the returned URL host, not the search query target. Reports distinguish registered/enabled sources, attempted query count, result URLs, and relevant individual vacancies.
 
-Results are classified as an individual vacancy, generic job search page, company career listing, recruitment content, or unknown. Potential career/search pages remain visible as leads. Location classification distinguishes Indonesia-based, explicitly Indonesia-eligible remote, worldwide remote, unknown-eligibility remote, explicitly ineligible, and unknown location. Remote alone does not mean eligible. Seniority and role checks distinguish unrelated engineering, support, management, and preferred software roles; Indonesian titles ending in “Staff” are not automatically treated as Staff Engineer.
+Results are classified as an individual vacancy, generic job search page, company career listing, recruitment content, or unknown. Potential career/search pages remain visible as leads. Role categories distinguish backend, full stack, frontend, general software, web, AI application, native mobile, infrastructure/DevOps, security, specialized machine learning, AI training/evaluation, internships, non-development, and unknown roles. AI training and model evaluation work is separated from conventional engineering employment.
 
-Rule-based relevance scoring is deterministic and reports reasons and exclusions. Relevance is separate from information confidence. Explicitly ineligible jobs, clearly unsuitable roles/seniority, generic pages, and records without an original URL cannot be recommended. Unknown role or eligibility evidence is flagged for verification. Scores are not hiring probabilities or CV match percentages. No LLM is used.
+Location checks combine structured country/timezone restrictions and vacancy descriptions. Explicit residency conflicts override broad worldwide metadata; timezone overlap requests are flagged for review, while a hard residence window can exclude. Unknown candidate work availability is never assumed. Senior, lead, principal/architect, and management roles are outside current preferred seniority. Required and preferred technology mentions are extracted from nearby text; contextual mentions are not alignment evidence. Empty `professional_technologies` and `personal_project_technologies` arrays mean qualifications are unconfirmed, not absent. Set those only from candidate-provided evidence. Experience years and working-hour availability remain `unknown` until configured.
 
-URL normalization removes known tracking parameters but retains job-identifying query parameters. Duplicate merging uses normalized URLs, vacancy IDs, or the conservative combination of company, title, and location. Alternative URLs and source provenance are retained. No cross-run database is used.
+Every record has a recommendation category: Recommended, Stretch opportunity, Requires verification, Secondary opportunity, or Excluded. Confirmed incompatibilities gate recommendations before scoring. Role relevance, qualification alignment, geography, and information completeness are separate fields in `jobs.json`; scoring reasons, qualification evidence, gaps, and exclusions are also machine-readable. No minimum recommendation count is imposed. Scores are deterministic relevance indicators, not hiring probabilities or CV match percentages. No LLM is used.
+
+URL normalization removes known tracking parameters but retains job-identifying query parameters. Exact URLs and vacancy IDs are merged; cross-platform records are merged only when normalized company/title/location align and descriptions are strongly similar. Similar records without sufficient evidence remain separate and receive a potential-duplicate group. Alternative URLs and source provenance are retained. No cross-run database is used.
+
+## POC v2.2 offline replay
+
+Reprocess the saved POC v2.1 responses without network access:
+
+```sh
+job-radar --replay output/poc-v2.1-live --output-dir output/poc-v2.2-replay
+```
+
+The replay reads only `brave.json` and `himalayas.json`, writes refreshed raw copies plus `jobs.json` and `report.md` to the output directory, and leaves the inputs unchanged. POC v2.2 reclassified the saved 67 unique records to 0 Recommended, 2 Stretch opportunities, 27 requiring verification, and 38 Excluded. In v2.1, the same evaluation had 36 recommendations, 25 records requiring verification, and 6 exclusions. This change reflects stricter compatibility gates: explicit seniority/role mismatches, task-based AI training, and unknown mandatory qualifications no longer gain a recommendation solely from matching keywords. It does not mean no suitable jobs exist; candidate-confirmed qualification data and source detail are limited.
 
 ## Source coverage
 
@@ -57,6 +69,6 @@ Enabled discovery currently consists of Brave web search over prioritized Indone
 
 - Brave snippets often lack company, location, restrictions, and posting date. Search freshness and indexing dates are never represented as posting dates.
 - Himalayas' country restrictions and timezones must be checked against the listing; its `pubDate` is an update timestamp.
-- Keyword classification cannot fully interpret descriptions or nuanced work-authorization requirements.
+- Rule-based parsing cannot fully interpret nuanced work authorization or every alternative requirement. Ambiguous evidence stays flagged for manual review.
 - Search result quality and source index coverage are external. No minimum number of recommendations is forced.
 - Costs and request counts are estimates; inspect provider usage dashboards.
