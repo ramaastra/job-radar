@@ -1,6 +1,6 @@
-# Job Radar POC v2.2
+# Job Radar POC v3
 
-A small Python CLI that finds job leads through bounded Brave Search requests and Himalayas' documented public search API. It does not scrape recruitment websites or claim candidate registry entries are integrated. Search results are leads requiring verification.
+A small Python CLI that discovers vacancies through bounded Brave Search requests, Himalayas' public search API, and opt-in employer board APIs. It does not scrape recruitment websites or claim candidate registry entries are integrated. Unknown eligibility and requirements remain explicit.
 
 ## Setup
 
@@ -29,6 +29,8 @@ pytest
 `--plan` and `--dry-run` use zero API requests. Live runs use at most 8 Brave requests and 3 Himalayas requests by default. One Brave query is sent per request, with a 15-second timeout and no retries or pagination. A Brave request is estimated as one API credit; actual billing must be confirmed in the provider dashboard. Himalayas uses the working POC v1 parameter shape: `q`, `country=ID`, `sort=recent`, and `page=1`. Seniority and employment filters are applied locally; this avoids unsupported/invalid filter combinations. Its docs list `Entry-level` and `Mid-level` values, not `Junior`, and `country` takes one value per request. Himalayas `pubDate` is last updated, not posting date. See the [official API reference](https://himalayas.app/docs/remote-jobs-api).
 
 Each run writes `brave.json`, `himalayas.json`, `jobs.json`, and `report.md` to `--output-dir` (default `output/`). Raw files are preserved during replay; replay requires `brave.json` and `himalayas.json` in its input directory and does not make requests. Choose an output directory separate from the input to keep the original dataset untouched. Do not commit generated or personal output files.
+
+POC v3 also writes `greenhouse.json`, `lever.json`, and `ashby.json`. Direct ATS raw responses are grouped by provider and retain the board ID and company identifier for replay. The Markdown report separates actual request counts from historical query batches, and reports planned/queried board statuses, raw and unique vacancies, relevance, errors, and date availability. In normalized JSON, employer-board fields win conflicts with search snippets; bounded `data_conflicts` evidence records differing values, while source provenance and alternate URLs remain available.
 
 ## Configuration
 
@@ -61,9 +63,35 @@ job-radar --replay output/poc-v2.1-live --output-dir output/poc-v2.3-replay
 
 The replay reads only `brave.json` and `himalayas.json`, writes refreshed raw copies plus `jobs.json` and `report.md` to the output directory, and leaves the inputs unchanged. POC v2.3 produced 65 unique records, including 44 individual vacancies, 2 potential vacancies, 7 relevant vacancies, 32 excluded vacancies, 6 discovery/profile leads, and 13 non-vacancy results. It made zero requests; the source table separately reports the 8 Brave and 3 Himalayas query batches represented in the historical inputs. v2.2 classified 65 unique records as 36 Excluded, 27 requiring verification, and 2 Stretch; v2.1 reported 67 unique records, 36 recommendations, 25 requiring verification, and 6 exclusions. v2.3 retains five named regression opportunities for assessment without hardcoding employer names or forcing a recommendation category. These counts describe the saved dataset only and are not a target.
 
+## Direct ATS APIs (POC v3)
+
+The existing Brave and Himalayas collection remains available. Three public ATS response adapters are included:
+
+- **Greenhouse:** public Job Board API, one list request per board with `content=true`; the API does not document list pagination.
+- **Lever:** public Postings API, `mode=json` and documented `skip`/`limit` pagination. Every page consumes one request from the ATS budget.
+- **Ashby:** response normalization and offline fixture replay only. Ashby’s [integration partner guidance](https://developers.ashbyhq.com/docs/integration-partners) says it does not support tools aggregating postings from the Job Postings API, so Job Radar blocks network requests to Ashby.
+
+Official provider documentation reviewed: [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html), [Lever Postings API](https://github.com/lever/postings-api/blob/master/README.md), and [Ashby Public Job Posting API](https://developers.ashbyhq.com/docs/public-job-posting-api). Field details, date meanings, restrictions, and limitations are recorded in [the API research note](docs/ats-api-research.md). The public GET endpoints do not require credentials. Employer-authenticated APIs and application submission endpoints are not used.
+
+The separate `config/companies.toml` registry includes verified Xendit/Greenhouse and Nium/Lever board references plus a disabled BJAK/Ashby record. Verification proves public board identity, not vacancy location or Indonesia eligibility. Add boards only with evidence linking the employer’s official careers page to the provider board. Do not guess identifiers.
+
+Direct ATS requests are opt-in with `--ats`; ordinary live execution remains Brave/Himalayas only. `--ats` adds direct sources to the ordinary collection, while `--ats-only` selects direct ATS boards without Brave or Himalayas requests. ATS has a separate default total cap of 10 HTTP requests, including Lever pages, no automatic retries, a 15 second timeout, an 8 MiB response cap, and per-board failure isolation. Company selection and UTC-date rotation are deterministic. The registry supports multiple boards for one `company_id`. Numeric provider GET rate limits are not published in the reviewed docs. The collector stops on 429 and reports `Retry-After` without retrying.
+
+```sh
+job-radar --list-companies
+job-radar --plan-ats
+job-radar --plan-ats --ats-provider greenhouse
+job-radar --plan-ats --company xendit
+job-radar --ats --max-ats-requests 10
+job-radar --ats-only --ats-provider lever --company nium-lever --max-ats-requests 1
+job-radar --replay output/poc-v2.1-live --ats-fixtures tests/fixtures/ats --output-dir output/poc-v3-combined-replay
+```
+
+`--plan-ats`, `--list-companies`, `--plan`, `--dry-run`, and `--replay` make zero API requests. Offline fixtures are synthetic and do not verify live connectivity. Ashby stays blocked even when selected.
+
 ## Source coverage
 
-Enabled discovery currently consists of Brave web search over prioritized Indonesian job platforms and company career pages plus Himalayas' API. Registered candidates include JobStreet, LinkedIn Jobs, Glints, Kalibrr, Dealls, Indeed, Karirhub, other Indonesian/international boards, named ATS providers, community sources, and university portals. The registry deliberately does not imply access, permission, current domain verification, or integration for disabled candidates. Domain names are search hints only; review source terms and each platform's current public URL before enabling new entries. No direct integrations or restricted-site scraping are implemented.
+Enabled discovery consists of Brave web search over prioritized Indonesian job platforms and company career pages, Himalayas' API, and opt-in verified Greenhouse/Lever boards. Registered candidates include other Indonesian/international boards, named ATS providers, community sources, and university portals. The registry does not imply access, permission, current verification, or integration for disabled candidates. Direct ATS adapters query verified employer board IDs and do not scrape public job websites.
 
 ## Limitations
 
@@ -71,4 +99,5 @@ Enabled discovery currently consists of Brave web search over prioritized Indone
 - Himalayas' country restrictions and timezones must be checked against the listing; its `pubDate` is an update timestamp.
 - Rule-based parsing cannot fully interpret nuanced work authorization or every alternative requirement. Ambiguous evidence stays flagged for manual review.
 - Search result quality and source index coverage are external. No minimum number of recommendations is forced.
+- Greenhouse and Lever omit some location restrictions and dates. Ashby aggregation is blocked by its published integration guidance.
 - Costs and request counts are estimates; inspect provider usage dashboards.
