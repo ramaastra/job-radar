@@ -14,7 +14,9 @@ def test_requests_are_bounded_and_localized():
     assert counts == {"brave": 8, "himalayas": 3}
     assert not errors and len(raw['brave']) == 8
     assert all(r.url.params['country'] == 'ID' for r in calls[:8])
-    assert all(r.url.params['country'] == 'Indonesia' for r in calls[8:])
+    assert all(r.url.params['country'] == 'ID' for r in calls[8:])
+    assert all(set(r.url.params) == {'q','country','sort','page'} for r in calls[8:])
+    assert all(r.url.params['sort'] == 'recent' and r.url.params['page'] == '1' for r in calls[8:])
     assert all(r.url.params['freshness'] == 'pw' for r in calls[:8])
     assert 'secret' not in str(raw)
 
@@ -34,7 +36,7 @@ def test_normalization_preserves_uncertainty_and_deduplicates():
     jobs, totals = jr.process(raw, 'now')
     assert totals == {'brave': 1, 'himalayas': 1} and len(jobs) == 1
     assert jobs[0]['posting_date'] is None and jobs[0]['updated_at']
-    assert jobs[0]['description_completeness'] == 'complete' and jobs[0]['source'] == ['himalayas', 'brave']
+    assert jobs[0]['description_completeness'] == 'complete' and jobs[0]['source'] == ['himalayas', 'domain:example.com']
 
 
 def test_errors_are_bounded_and_do_not_expose_credentials():
@@ -79,11 +81,11 @@ def test_plan_rotates_is_bounded_and_supports_explicit_source():
     assert jr.plan_search(max_brave_requests=0, day=1) == []
     one = jr.plan_search(max_brave_requests=8, source='kalibrr', day=1)
     assert one and all('kalibrr.id' in x['query'] for x in one)
-    with pytest.raises(ValueError): jr.plan_search(max_brave_requests=9)
+    assert len(jr.plan_search(max_brave_requests=9, day=1)) == 8
 
 
 def test_vacancy_classification_and_leads():
-    assert jr.classify_vacancy('kalibrr', 'https://kalibrr.com/c/jobs/123', 'Backend Developer') == 'individual vacancy'
+    assert jr.classify_vacancy('kalibrr', 'https://kalibrr.id/c/acme/jobs/123/backend-developer', 'Backend Developer', source_map={s['id']:s for s in jr.load_sources()}) == 'individual vacancy'
     assert jr.classify_vacancy('brave', 'https://example.com/jobs/search', 'Software Engineer') == 'generic job search page'
     assert jr.classify_vacancy('brave', 'https://example.com/careers', 'Careers') == 'company career listing page'
     assert jr.classify_vacancy('brave', 'https://example.com/blog/hiring', 'Hiring developers') == 'recruitment-related content'
@@ -137,3 +139,95 @@ def test_report_has_actionable_sections():
     text = jr.report(jobs, totals, [], {'brave':0,'himalayas':0}, 0.1, 'offline replay')
     for section in ('Source coverage','Recommended opportunities','Opportunities requiring verification','Exclusions','Generic career-page leads','Limitations'):
         assert section in text
+
+
+def test_himalayas_uses_minimal_v1_parameters():
+    requests=[]
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200,json={'jobs':[]})
+    sources=jr.load_sources()
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        _,errors,counts=jr.collect(client,None,sources=sources,max_brave_requests=0)
+    assert not errors and counts == {'brave':0,'himalayas':3}
+    assert all(dict(r.url.params) == {'q':q,'country':'ID','sort':'recent','page':'1'} for r,q in zip(requests,('Software Engineer','Backend Developer','Full Stack Developer')))
+
+
+def test_himalayas_http_diagnostics_are_useful_and_redacted():
+    body='{"error":"bad filter","token":"supersecret","details":"' + ('x'*600) + '"}'
+    def handler(request): return httpx.Response(400,text=body)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        _,errors,_=jr.collect(client,None,max_brave_requests=0)
+    assert len(errors)==3
+    assert 'Himalayas HTTP 400' in errors[0]
+    assert "query='Software Engineer'" in errors[0]
+    assert "'country': 'ID'" in errors[0]
+    assert 'bad filter' in errors[0] and '[REDACTED]' in errors[0]
+    assert len(errors[0]) < 550 and 'supersecret' not in str(errors)
+
+
+def test_default_allocation_rotates_sources_and_roles_for_14_days():
+    sources=jr.load_sources()
+    priority={s['id'] for s in sources if s['enabled'] and s.get('search_tier')=='priority'}
+    secondary={s['id'] for s in sources if s['enabled'] and s.get('search_tier')=='secondary'}
+    seen_priority=set();seen_secondary=set();roles_by_source={}
+    for day in range(1,15):
+        plan=jr.plan_search(sources,max_brave_requests=8,day=day)
+        assert len(plan)==8
+        assert sum(p['source_id'] is None for p in plan)==2
+        assert sum(p['query_type']=='priority_platform' for p in plan)==4
+        assert sum(p['query_type']=='secondary_platform' for p in plan)==2
+        assert all(p['source_id'] is None or next(s for s in sources if s['id']==p['source_id'])['enabled'] for p in plan)
+        seen_priority.update(p['source_id'] for p in plan if p['source_id'] in priority)
+        seen_secondary.update(p['source_id'] for p in plan if p['source_id'] in secondary)
+        for p in plan:
+            if p['source_id']: roles_by_source.setdefault(p['source_id'],set()).add(p['query'].split(' site:')[0])
+    assert seen_priority==priority
+    assert seen_secondary==secondary
+    assert all(len(roles_by_source[s]) > 1 for s in priority)
+
+
+def test_default_allocation_covers_priority_within_seven_days_and_budget_edges():
+    priority={s['id'] for s in jr.load_sources() if s['enabled'] and s.get('search_tier')=='priority'}
+    seen=set()
+    for day in range(1,8): seen.update(p['source_id'] for p in jr.plan_search(day=day) if p['source_id'] in priority)
+    assert seen==priority
+    assert len(jr.plan_search(max_brave_requests=3,day=1))==3
+    assert jr.plan_search(max_brave_requests=0,day=1)==[]
+
+
+def test_explicit_source_disabled_source_and_plan_are_offline(monkeypatch,capsys):
+    sources=jr.load_sources()
+    plan=jr.plan_search(source='kalibrr',day=1)
+    assert len(plan)==8 and all(p['source_id']=='kalibrr' for p in plan)
+    with pytest.raises(ValueError): jr.plan_search(source='topkarir',day=1)
+    monkeypatch.setattr(jr.httpx,'Client',lambda **kw: (_ for _ in ()).throw(AssertionError('network used')))
+    assert jr.main(['--plan','--source','kalibrr'])==0
+    out=capsys.readouterr().out
+    assert 'config/sources.toml' in out and 'config/candidate.toml' in out and 'site:kalibrr.id' in out
+
+
+def test_source_classification_uses_verified_patterns_and_url_provenance():
+    examples={
+      'linkedin_jobs':'https://www.linkedin.com/jobs/view/backend-engineer-1234567890',
+      'jobstreet':'https://id.jobstreet.com/job/93688546?origin=cardTitle&type=standard',
+      'glints':'https://glints.com/id/opportunities/jobs/software-engineer/c10c8bd6-fa89-4148-95a4-1807e270f3f9',
+      'kalibrr':'https://www.kalibrr.id/c/acme/jobs/277037/backend-developer',
+      'dealls':'https://dealls.com/en/loker/backend-engineer-7~dealls-yc-w22',
+      'indeed':'https://id.indeed.com/viewjob?jk=abc123',
+    }
+    smap={s['id']:s for s in jr.load_sources()}
+    for source,url in examples.items():
+        assert jr.classify_vacancy(source,url,'Backend Developer',source_map=smap)=='individual vacancy'
+    raw={'brave':[{'source_id':'kalibrr','query_source_id':'kalibrr','response':{'web':{'results':[{'title':'Backend Developer','url':examples['linkedin_jobs']}]}}}], 'himalayas':[]}
+    jobs,_=jr.process(raw,'now')
+    assert jobs[0]['source_ids']==['linkedin_jobs']
+    assert jobs[0]['discovery_query_source']=='kalibrr'
+
+
+def test_source_coverage_report_separates_registry_query_and_actual_results():
+    raw={'brave':[{'query':'Backend Developer Indonesia','query_source_id':None,'response':{'web':{'results':[{'title':'Junior Backend Developer','url':'https://www.linkedin.com/jobs/view/backend-1234567890'}]}}}], 'himalayas':[]}
+    jobs,totals=jr.process(raw,'now')
+    text=jr.report(jobs,totals,[],{'brave':1,'himalayas':0},0.1,'offline replay',sources=jr.load_sources(),queried_sources={'general':1})
+    assert 'LinkedIn Jobs (`linkedin_jobs`) | yes | yes | 0 | 1 |' in text
+    assert 'General role searches | no | enabled by allocation | 1' in text

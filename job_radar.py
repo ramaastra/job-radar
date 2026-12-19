@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).parent
 DEFAULT_MAX_BRAVE = 8
+HARD_MAX_BRAVE = 8
 BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
 HIMALAYAS_URL = "https://himalayas.app/jobs/api/search"
 TRACKING = {"fbclid", "gclid", "dclid", "msclkid", "ref", "referrer", "source", "campaign", "tracking"}
@@ -65,6 +66,9 @@ def load_sources(path=DEFAULT_SOURCE_CONFIG):
             raise ValueError(f"Invalid priority/enabled value for source {s['id']}")
         if s["discovery_method"] not in ("brave_search", "himalayas_api", "candidate_only"):
             raise ValueError(f"Unsupported discovery method for source {s['id']}")
+        tier = s.get("search_tier")
+        if s["enabled"] and s["discovery_method"] == "brave_search" and tier not in ("priority", "secondary"):
+            raise ValueError(f"Enabled Brave source {s['id']} needs search_tier = priority or secondary")
     return sorted(sources, key=lambda s: (s["priority"], s["id"]))
 
 
@@ -76,32 +80,32 @@ def load_profile(path=DEFAULT_PROFILE):
     return profile
 
 
-def _queries(sources, profile):
-    roles = profile["primary_roles"] + profile["secondary_roles"]
+def load_search_allocation(path=DEFAULT_SOURCE_CONFIG):
+    data = _read_toml(path)
+    allocation = data.get("search_allocation", {"general": 2, "priority": 4, "secondary": 2})
+    if any(not isinstance(allocation.get(k), int) or allocation[k] < 0 for k in ("general", "priority", "secondary")):
+        raise ValueError("search_allocation general/priority/secondary must be non-negative integers")
+    return allocation
+
+
+def _source_query(source, role, profile, day, slot):
     techs = profile["preferred_technologies"]
-    queries = []
-    # Alternating role, geographic and platform intent gives varied coverage.
-    for role in roles:
-        queries.append((f'{role} Indonesia', None, "role_id"))
-    for role in roles[:4]:
-        queries.append((f'{role} remote Indonesia eligible', None, "remote_id"))
-    for role, tech in zip(roles, techs):
-        queries.append((f'{role} {tech} Indonesia', None, "technology"))
-    for s in sources:
-        if s["discovery_method"] != "brave_search" or not s["enabled"]:
-            continue
-        templates = s.get("query_templates") or ["{role} {geography} site:{domain}"]
-        for t in templates:
-            queries.append((t.format(role=roles[0], technology=techs[0], geography="Indonesia", domain=s["domain"]), s["id"], "platform"))
-    # Ordered de-duplication matters for deterministic rotation.
-    return list(dict.fromkeys(queries))
+    templates = source.get("query_templates") or ["{role} {geography} site:{domain}"]
+    template = templates[(day + slot) % len(templates)]
+    return template.format(role=role, technology=techs[(day + slot) % len(techs)], geography="Indonesia", domain=source["domain"])
 
 
-def plan_search(sources=None, profile=None, max_brave_requests=DEFAULT_MAX_BRAVE, source=None, day=None):
+def plan_search(sources=None, profile=None, max_brave_requests=DEFAULT_MAX_BRAVE, source=None, day=None, allocation=None):
     sources = sources or load_sources()
     profile = profile or load_profile()
-    if not isinstance(max_brave_requests, int) or not 0 <= max_brave_requests <= 8:
-        raise ValueError("max_brave_requests must be between 0 and 8")
+    if not isinstance(max_brave_requests, int) or max_brave_requests < 0:
+        raise ValueError("max_brave_requests must be a non-negative integer")
+    # Eight remains the hard budget; larger user values are accepted and safely capped.
+    budget = min(max_brave_requests, HARD_MAX_BRAVE)
+    day = day if day is not None else datetime.now(timezone.utc).date().toordinal()
+    roles = profile["primary_roles"] + profile["secondary_roles"]
+    if not roles or not all(isinstance(role, str) and role.strip() for role in roles):
+        raise ValueError("Candidate profile role lists must contain non-empty strings")
     enabled = [s for s in sources if s["enabled"] and s["discovery_method"] == "brave_search"]
     if source:
         selected_source = next((s for s in sources if s["id"] == source), None)
@@ -112,19 +116,43 @@ def plan_search(sources=None, profile=None, max_brave_requests=DEFAULT_MAX_BRAVE
         enabled = [s for s in enabled if s["id"] == source]
         if not enabled:
             raise ValueError(f"Source {source} is not enabled for Brave discovery")
-    allq = _queries(enabled, profile)
-    if not allq or not max_brave_requests:
+        selected = []
+        for slot in range(budget):
+            role = roles[(day + slot) % len(roles)]
+            selected.append({"query": _source_query(enabled[0], role, profile, day, slot), "source_id": source,
+                             "query_type": "platform", "rotation_day": day})
+        return selected
+    if not budget:
         return []
-    offset = ((day if day is not None else datetime.now(timezone.utc).date().toordinal()) - 1) % len(allq)
-    rotated = allq[offset:] + allq[:offset]
-    selected = rotated[:max_brave_requests]
-    priorities = {s["id"]: s["priority"] for s in sources}
-    # source-specific plans favor high-priority domains while still rotating.
-    if source:
-        selected = [q for q in rotated if q[1] == source][:max_brave_requests]
-    else:
-        selected.sort(key=lambda q: (priorities.get(q[1], 99), rotated.index(q)))
-    return [{"query": q, "source_id": sid, "query_type": kind, "rotation_day": day if day is not None else datetime.now(timezone.utc).date().toordinal()} for q, sid, kind in selected]
+    allocation = allocation or load_search_allocation()
+    priority = sorted((s for s in enabled if s.get("search_tier") == "priority"), key=lambda s: (s["priority"], s["id"]))
+    secondary = sorted((s for s in enabled if s.get("search_tier") == "secondary"), key=lambda s: (s["priority"], s["id"]))
+    general_n = min(allocation["general"], budget)
+    priority_n = min(allocation["priority"], budget - general_n, len(priority))
+    secondary_n = min(allocation["secondary"], budget - general_n - priority_n, len(secondary))
+    spare = budget - general_n - priority_n - secondary_n
+    priority_extra = min(spare, len(priority) - priority_n)
+    priority_n += priority_extra
+    spare -= priority_extra
+    secondary_extra = min(spare, len(secondary) - secondary_n)
+    secondary_n += secondary_extra
+    spare -= secondary_extra
+    general_n += spare
+
+    result = []
+    for slot in range(general_n):
+        role = roles[((day - 1) * max(1, general_n) + slot) % len(roles)]
+        result.append({"query": f"{role} Indonesia", "source_id": None, "query_type": "role_id", "rotation_day": day})
+    for tier, pool, count, step in (("priority", priority, priority_n, 4), ("secondary", secondary, secondary_n, 3)):
+        if not pool or not count:
+            continue
+        offset = ((day - 1) * step) % len(pool)
+        rotated = pool[offset:] + pool[:offset]
+        for slot, src in enumerate(rotated[:count]):
+            role = roles[(day - 1 + slot * 2 + (0 if tier == "priority" else 1)) % len(roles)]
+            result.append({"query": _source_query(src, role, profile, day - 1, slot), "source_id": src["id"],
+                           "query_type": f"{tier}_platform", "rotation_day": day})
+    return result
 
 
 def classify_vacancy(source_id, url, title=None, metadata=None, source_map=None):
@@ -136,15 +164,29 @@ def classify_vacancy(source_id, url, title=None, metadata=None, source_map=None)
         return "individual vacancy"
     if source_id == "himalayas" and metadata.get("guid"):
         return "individual vacancy"
-    if any(x in text for x in ("/jobs/search", "/jobs?", "/search?", "/jobs/", "/career", "/careers", "job-search", "jobsearch")):
-        if re.search(r"/jobs?/[^/?#]+", url or "", re.I) and not re.search(r"/jobs?/(search|category|location|company)(/|\?|$)", url or "", re.I):
-            return "individual vacancy"
+    if any(x in text for x in ("/jobs/search", "/jobs?", "/search?", "/career", "/careers", "job-search", "jobsearch")):
         if "search" in text:
             return "generic job search page"
         return "company career listing page"
+    if "/jobs/" in text or "/job/" in text or "/loker/" in text:
+        return "unknown"
     if re.search(r"job|hiring|recruit|career|lowongan", text):
         return "recruitment-related content"
     return "unknown"
+
+
+def source_for_url(url, sources):
+    """Return attribution based on the result URL host, never its query template."""
+    try:
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    except (TypeError, ValueError):
+        host = ""
+    if not host:
+        return "brave_index_unattributed"
+    matches = [s for s in sources if host == s["domain"].lower() or host.endswith("." + s["domain"].lower())]
+    if matches:
+        return max(matches, key=lambda s: (len(s["domain"]), -s["priority"]))["id"]
+    return f"domain:{host}"
 
 
 def _eligibility(source, item, location, remote):
@@ -221,7 +263,9 @@ def normalize(source, item, discovered, source_map=None, profile=None):
       "discovery_timestamp": discovered, "vacancy_status": vacancy, "indonesia_eligibility": eligibility,
       "role_status": role_status, "role_reason": role_reason,
       "timezone_restrictions": item.get("timezoneRestrictions"), "location_restrictions": item.get("locationRestrictions"),
-      "vacancy_id": item.get("guid") or item.get("jobId") or item.get("id"), "relevant": role_status == "compatible" and seniority_status == "compatible"}
+      "vacancy_id": item.get("guid") or item.get("jobId") or item.get("id"),
+      "discovery_query_source": item.get("_query_source_id"),
+      "relevant": role_status == "compatible" and seniority_status == "compatible"}
 
 
 def _norm_company(v): return re.sub(r"\W+", " ", (v or "").lower()).strip()
@@ -254,6 +298,22 @@ def deduplicate(jobs):
         for k in keys: urls[k] = ix
         if fp: fingerprints[fp] = ix
     return unique
+
+
+def _sanitize_error_body(body, secret=None, limit=400):
+    text = str(body or "")
+    if secret:
+        text = text.replace(secret, "[REDACTED]")
+    text = re.sub(r"(?i)(authorization|api[_-]?key|token|password|secret)(\s*[=:]\s*|\"\s*:\s*\")([^&\s,}\"]+)", r"\1\2[REDACTED]", text)
+    text = re.sub(r"(?i)bearer\s+[a-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
+    text = " ".join("".join(ch for ch in text if ch.isprintable()).split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
+def _http_error(provider, query, params, exc, secret=None):
+    safe_params = {k: v for k, v in params.items() if k.lower() not in {"key", "api_key", "token", "authorization", "password"}}
+    body = _sanitize_error_body(exc.response.text, secret)
+    return f"{provider} HTTP {exc.response.status_code}; query={query!r}; params={safe_params!r}; response={body!r}"
 
 
 def score(job, profile=None):
@@ -299,11 +359,11 @@ def process(raw, discovered, sources=None, profile=None):
                 if isinstance(item,dict):
                     item=dict(item)
                     if source == "brave":
-                        sid=entry.get("source_id")
-                        if not sid and item.get("url"):
-                            host=urlsplit(item["url"]).netloc.lower()
-                            sid=next((s["id"] for s in sources if host == s["domain"] or host.endswith("."+s["domain"])), None)
-                        item["_source_id"]=sid or "brave"
+                        item["_source_id"] = source_for_url(item.get("url"), sources)
+                        item["_query_source_id"] = entry.get("query_source_id", entry.get("source_id"))
+                    elif source == "himalayas":
+                        item["_source_id"] = "himalayas"
+                        item["_query_source_id"] = entry.get("query_source_id", "himalayas")
                     job=normalize(source,item,discovered,smap,profile); result=score(job,profile); job.update(result); jobs.append(job)
     jobs=deduplicate(jobs)
     for job in jobs:
@@ -319,21 +379,24 @@ def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_re
     if plan and not key: errors.append("Brave: BRAVE_API_KEY is missing; no requests attempted.")
     for p in plan if key else []:
         requests["brave"]+=1
+        params={"q":p["query"],"country":"ID","freshness":"pw","count":20,"text_decorations":"false"}
         try:
-            res=client.get(BRAVE_URL,params={"q":p["query"],"country":"ID","freshness":"pw","count":20,"text_decorations":"false"},headers={"X-Subscription-Token":key}); res.raise_for_status(); data=res.json()
+            res=client.get(BRAVE_URL,params=params,headers={"X-Subscription-Token":key}); res.raise_for_status(); data=res.json()
             if not isinstance(data,dict): raise ValueError("Unexpected response shape")
-            raw["brave"].append({"query":p["query"],"source_id":p["source_id"],"response":data})
-        except httpx.HTTPStatusError as exc: errors.append(f"brave query {p['query']!r}: HTTP {exc.response.status_code}")
+            raw["brave"].append({"query":p["query"],"source_id":p["source_id"],"query_source_id":p["source_id"],"response":data})
+        except httpx.HTTPStatusError as exc: errors.append(_http_error("Brave",p["query"],params,exc,key))
         except (httpx.RequestError,ValueError) as exc: errors.append(f"brave query {p['query']!r}: {type(exc).__name__}")
     himalayas=[s for s in sources if s["enabled"] and s["discovery_method"]=="himalayas_api"]
     if not source or source in {s["id"] for s in himalayas}:
         for role in ("Software Engineer", "Backend Developer", "Full Stack Developer"):
             requests["himalayas"]+=1
+            # Keep the proven POC v1 request shape. Seniority/employment preferences are applied locally.
+            params={"q":role,"country":"ID","sort":"recent","page":1}
             try:
-                res=client.get(HIMALAYAS_URL,params={"q":role,"country":"Indonesia","seniority":"Entry-level,Junior,Mid-level","employment_type":"Full Time,Contractor","sort":"recent","page":1});res.raise_for_status();data=res.json()
+                res=client.get(HIMALAYAS_URL,params=params);res.raise_for_status();data=res.json()
                 if not isinstance(data,dict): raise ValueError("Unexpected response shape")
-                raw["himalayas"].append({"query":role,"response":data})
-            except httpx.HTTPStatusError as exc: errors.append(f"himalayas query {role!r}: HTTP {exc.response.status_code}")
+                raw["himalayas"].append({"query":role,"query_source_id":"himalayas","response":data})
+            except httpx.HTTPStatusError as exc: errors.append(_http_error("Himalayas",role,params,exc,key))
             except (httpx.RequestError,ValueError) as exc: errors.append(f"himalayas query {role!r}: {type(exc).__name__}")
     return raw, errors, requests
 
@@ -349,15 +412,25 @@ def _flatten_raw(directory):
     return result
 
 
-def report(jobs, totals, errors, requests, elapsed, mode, plan=None):
+def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None):
+    sources = sources or load_sources()
+    queried_sources = queried_sources or {}
     known_eligibility={"Indonesia-based", "remote and explicitly eligible from Indonesia", "worldwide remote with no known conflicting restrictions"}
     eligible=[j for j in jobs if not j["exclusion_reasons"] and j["relevance_score"]>=55 and j["indonesia_eligibility"] in known_eligibility]
     verify=[j for j in jobs if not j["exclusion_reasons"] and j not in eligible]
     excluded=Counter(r for j in jobs for r in j["exclusion_reasons"])
     leads=[j for j in jobs if j["vacancy_status"] in ("generic job search page","company career listing page")]
-    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Summary","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Recommended opportunities: {len(eligible)}",f"- Require verification: {len(verify)}",f"- Generic career/search leads: {len(leads)}",f"- Excluded records: {sum(bool(j['exclusion_reasons']) for j in jobs)}",f"- Requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Estimated Brave credits: {requests['brave']} (one per request; check provider billing)","", "## Source coverage",""]
-    coverage=Counter(src for j in jobs for src in j.get("source_ids",j.get("source",[])))
-    lines.extend(f"- {src}: {count} result(s)" for src,count in sorted(coverage.items()))
+    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Summary","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Recommended opportunities: {len(eligible)}",f"- Require verification: {len(verify)}",f"- Generic career/search leads: {len(leads)}",f"- Excluded records: {sum(bool(j['exclusion_reasons']) for j in jobs)}",f"- Requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Estimated Brave credits: {requests['brave']} (one per request; check provider billing)","", "## Source coverage", "", "| Source | Registered | Enabled | Queried | Results from URL | Relevant vacancies |", "|---|---:|---:|---:|---:|---:|"]
+    result_counts=Counter(src for j in jobs for src in j.get("source_ids",j.get("source",[])))
+    relevant_counts=Counter(src for j in jobs if j.get("relevant") and j.get("vacancy_status")=="individual vacancy" for src in j.get("source_ids",j.get("source",[])))
+    registered_ids=set()
+    for s in sources:
+        sid=s["id"]; registered_ids.add(sid)
+        lines.append(f"| {s['name']} (`{sid}`) | yes | {'yes' if s['enabled'] else 'no'} | {queried_sources.get(sid,0)} | {result_counts.get(sid,0)} | {relevant_counts.get(sid,0)} |")
+    for sid in sorted(set(result_counts)-registered_ids):
+        lines.append(f"| `{sid}` | no | no | {queried_sources.get(sid,0)} | {result_counts[sid]} | {relevant_counts.get(sid,0)} |")
+    if queried_sources.get("general"):
+        lines.append(f"| General role searches | no | enabled by allocation | {queried_sources['general']} | — | — |")
     if plan: lines.extend(["", "Planned Brave queries:", *[f"- `{p['query']}`" for p in plan]])
     lines.extend(["", "## Recommended opportunities",""])
     for n,j in enumerate(sorted(eligible,key=lambda x:(-x["relevance_score"],-x["information_confidence"])),1):
@@ -386,12 +459,14 @@ def main(argv=None):
     parser.add_argument("--config",type=Path,default=DEFAULT_SOURCE_CONFIG)
     parser.add_argument("--profile",type=Path,default=DEFAULT_PROFILE)
     parser.add_argument("--source",help="Select one configured source id")
-    parser.add_argument("--max-brave-requests",type=int,default=8)
+    parser.add_argument("--max-brave-requests",type=int,default=8,help="Brave request budget (default 8; values above 8 are capped)")
     args=parser.parse_args(argv)
     try:
         sources=load_sources(args.config);profile=load_profile(args.profile)
         plan=plan_search(sources,profile,args.max_brave_requests,args.source)
         if args.plan:
+            print(f"Sources config: {args.config.resolve()}")
+            print(f"Candidate profile: {args.profile.resolve()}")
             if args.source == "himalayas":
                 for q in ("Software Engineer", "Backend Developer", "Full Stack Developer"):
                     print(f"himalayas [q={q}; country=Indonesia; seniority=Entry-level,Junior,Mid-level; employment_type=Full Time,Contractor]")
@@ -400,12 +475,21 @@ def main(argv=None):
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat()
         if args.replay:
             raw=_flatten_raw(args.replay);errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"
+            queried=Counter()
+            for entry in raw["brave"]:
+                queried[entry.get("query_source_id",entry.get("source_id")) or "general"]+=1
+            queried["himalayas"]+=len(raw["himalayas"])
         else:
-            load_dotenv();mode="dry run" if args.dry_run else "live"
+            load_dotenv();mode="dry run" if args.dry_run else "live"; api_key=os.getenv("BRAVE_API_KEY")
             with httpx.Client(timeout=15.0,follow_redirects=False) as client:
-                raw,errors,requests=collect(client,os.getenv("BRAVE_API_KEY"),args.dry_run,sources,profile,args.max_brave_requests,args.source)
+                raw,errors,requests=collect(client,api_key,args.dry_run,sources,profile,args.max_brave_requests,args.source)
+            queried=Counter()
+            for p in (plan[:requests["brave"]] if api_key and not args.dry_run else []):
+                queried[p["source_id"] or "general"]+=1
+            if requests["himalayas"]:
+                queried["himalayas"]+=requests["himalayas"]
         jobs,totals=process(raw,discovered,sources,profile)
-        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,plan if args.plan else None)
+        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried)
         write_outputs(args.output_dir,raw,jobs,text)
         print(f"Processed {len(jobs)} unique results; requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}; errors: {len(errors)}. See {args.output_dir/'report.md'}")
         return 1 if errors else 0
