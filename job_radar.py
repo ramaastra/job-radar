@@ -321,6 +321,11 @@ def normalize(source, item, discovered, source_map=None, profile=None):
         desc = clean(" ".join(filter(None, [item.get("description"), *(item.get("extra_snippets") or [])])))
         title, company, location, arrangement, employment = clean(item.get("title")), None, None, None, None
         original = item.get("url"); app = None; metadata = item
+    elif source in {"greenhouse", "lever", "ashby"}:
+        desc = clean(item.get("description"))
+        title, company, location = clean(item.get("title")), clean(item.get("company")), clean(item.get("location"))
+        arrangement, employment = item.get("work_arrangement"), item.get("employment_type")
+        original, app, metadata = item.get("original_job_url"), item.get("application_url"), item
     else:
         restrictions = item.get("locationRestrictions")
         desc = clean(item.get("description")) or clean(item.get("excerpt"))
@@ -335,19 +340,22 @@ def normalize(source, item, discovered, source_map=None, profile=None):
     role_status = "compatible" if role_category in primary_categories else "secondary" if role_category in secondary_categories else "excluded" if role_category in excluded_categories else "unknown"
     seniority_status, seniority_reason = classify_seniority(title, item.get("seniority"), desc)
     vacancy_source=item.get("_source_id") or source
-    vacancy = classify_vacancy(vacancy_source, original, title, metadata, source_map)
+    vacancy = "individual vacancy" if source in {"greenhouse", "lever", "ashby"} else classify_vacancy(vacancy_source, original, title, metadata, source_map)
     patterns=(source_map or {}).get(vacancy_source,{}).get("vacancy_url_patterns",[])
     if any(re.search(p, original or "", re.I) for p in patterns): vacancy_evidence=["matched configured individual-vacancy URL pattern"]
+    elif source in {"greenhouse", "lever", "ashby"}: vacancy_evidence=[f"published vacancy returned by {source} public board API"]
     elif vacancy_source=="himalayas" and metadata.get("guid"): vacancy_evidence=["Himalayas API returned a vacancy GUID"]
     elif vacancy=="potential vacancy requiring verification": vacancy_evidence=["job-like URL and/or explicit role and recruitment evidence; page identity needs checking"]
     elif vacancy in {"generic job search or category page","company career page","company profile","recruitment announcement"}: vacancy_evidence=["URL path or page metadata indicates a discovery or recruitment lead"]
     elif vacancy=="non-vacancy content": vacancy_evidence=["URL/title indicates informational, salary, news, or unrelated content"]
     else: vacancy_evidence=["no positive vacancy evidence found"]
-    eligibility, eligibility_reasons, eligibility_verification = _eligibility(source, item, location, arrangement == "Remote", profile)
+    eligibility, eligibility_reasons, eligibility_verification = _eligibility(source, item, location, str(arrangement or "").lower() in {"remote", "hybrid"}, profile)
     updated = None
     if source == "himalayas" and item.get("pubDate") is not None:
         try: updated = datetime.fromtimestamp(float(item["pubDate"]), timezone.utc).isoformat()
         except (ValueError, TypeError, OverflowError, OSError): pass
+    if source in {"greenhouse", "lever", "ashby"}:
+        updated = item.get("updated_at")
     provenance = item.get("_source_id") or source
     exp_matches = list(re.finditer(r"(?i)(\d{1,2})\s*\+?\s*years?\s+(?:of\s+)?experience", desc or ""))
     experience_requirement = None
@@ -357,8 +365,8 @@ def normalize(source, item, discovered, source_map=None, profile=None):
     requirements = extract_requirements(desc, profile)
     return {"title": title, "company": company, "location": location, "work_arrangement": arrangement,
       "employment_type": employment, "seniority": item.get("seniority"), "seniority_status": seniority_status,
-      "seniority_reason": seniority_reason, "posting_date": None, "updated_at": updated, "description": desc,
-      "description_completeness": "complete" if source == "himalayas" and item.get("description") else ("partial" if desc else "missing"),
+      "seniority_reason": seniority_reason, "posting_date": item.get("posting_date") if source in {"greenhouse", "lever", "ashby"} else None, "updated_at": updated, "description": desc,
+      "description_completeness": "complete" if source in {"himalayas", "greenhouse", "lever", "ashby"} and item.get("description") else ("partial" if desc else "missing"),
       "original_job_url": original, "application_url": app, "source": [provenance], "source_ids": [provenance],
       "discovery_timestamp": discovered, "vacancy_status": vacancy, "vacancy_evidence": vacancy_evidence, "indonesia_eligibility": eligibility,
       "role_status": role_status, "role_category": role_category, "role_reason": role_reason,
@@ -367,7 +375,9 @@ def normalize(source, item, discovered, source_map=None, profile=None):
       "experience_requirement": experience_requirement, "qualification_requirements": requirements,
       "qualification_alignment": "unknown", "qualification_gaps": [], "unconfirmed_qualifications": [],
       "location_restrictions": item.get("locationRestrictions"),
-      "vacancy_id": item.get("guid") or item.get("jobId") or item.get("id"),
+      "vacancy_id": (f"{source}:{item.get('vacancy_id')}" if source in {"greenhouse", "lever", "ashby"} and item.get("vacancy_id") is not None else item.get("guid") or item.get("jobId") or item.get("id")),
+      "provider_job_id": item.get("vacancy_id") if source in {"greenhouse", "lever", "ashby"} else None,
+      "company_id": item.get("company_id"), "department": item.get("department"), "team": item.get("team"),
       "discovery_query_source": item.get("_query_source_id"),
       "relevant": role_status == "compatible" and seniority_status in {"junior", "associate", "mid_level"}}
 
@@ -470,8 +480,16 @@ def deduplicate(jobs):
             old["source"] = list(dict.fromkeys(old.get("source", []) + job.get("source", [])))
             old["source_ids"] = list(dict.fromkeys(old.get("source_ids", []) + job.get("source_ids", [])))
             old["alternative_urls"] = list(dict.fromkeys(old.get("alternative_urls", []) + [u for u in [job.get("original_job_url"), job.get("application_url")] if u and u not in (old.get("original_job_url"), old.get("application_url"))]))
+            incoming_authoritative=bool(job.get("provider_job_id")) and not bool(old.get("provider_job_id"))
+            conflicts=old.setdefault("data_conflicts",[])
             for k, v in job.items():
-                if old.get(k) in (None, "", [], {}) and v not in (None, "", [], {}): old[k] = v
+                prior=old.get(k)
+                if prior not in (None, "", [], {}) and v not in (None, "", [], {}) and prior != v and k in {"title","company","location","description","employment_type","work_arrangement","posting_date"}:
+                    conflicts.append({"field":k,"retained_from":"authoritative ATS board" if incoming_authoritative else "existing record","existing_value":str(prior)[:300],"incoming_value":str(v)[:300]})
+                    if incoming_authoritative and k in {"title","company","location","description","employment_type","work_arrangement","posting_date"}:
+                        old[k]=v
+                elif prior in (None, "", [], {}) and v not in (None, "", [], {}):
+                    old[k] = v
         for k in keys: urls[k] = ix
         if job.get("vacancy_id") is not None: identifiers[str(job["vacancy_id"]).lower()]=ix
         if fp: fingerprints.setdefault(fp,[]).append(ix)
@@ -608,6 +626,35 @@ def process(raw, discovered, sources=None, profile=None):
                         item["_source_id"] = "himalayas"
                         item["_query_source_id"] = entry.get("query_source_id", "himalayas")
                     job=normalize(source,item,discovered,smap,profile); result=score(job,profile); job.update(result); jobs.append(job)
+    if raw.get("ats"):
+        from job_radar_ats import normalize as normalize_ats, response_items
+        totals.update({"greenhouse":0,"lever":0,"ashby":0})
+        registry = raw.get("companies", {})
+        for provider in ("greenhouse", "lever", "ashby"):
+            for entry in raw["ats"].get(provider, []):
+                board_id = entry.get("company_board_id")
+                company = registry.get(board_id) or {"id": board_id or provider, "company_id": entry.get("company_id") or board_id or provider,
+                    "name": entry.get("company_name") or board_id or provider}
+                try: items = response_items(provider, entry.get("response"))
+                except ValueError: continue
+                totals[provider] += len(items)
+                for vacancy in items:
+                    normalized = normalize_ats(provider, vacancy, company, discovered)
+                    adapted = {**normalized, "seniority": vacancy.get("seniority")}
+                    job = normalize(provider, adapted, discovered, smap, profile)
+                    job["country_restrictions"] = normalized.get("country_restrictions")
+                    job["structured_location_country"] = normalized.get("structured_location_country")
+                    job["provider_job_id"] = normalized.get("vacancy_id")
+                    job["company_id"] = normalized.get("company_id")
+                    job["company_board_id"] = normalized.get("company_board_id")
+                    job["department"] = normalized.get("department")
+                    job["team"] = normalized.get("team")
+                    job["raw_provider_fields"] = normalized.get("raw_provider_fields",{})
+                    job["provider_timestamp_semantics"] = normalized.get("timestamp_semantics")
+                    job["provider"] = provider
+                    job["collection_timestamp"] = normalized.get("discovery_timestamp")
+                    job["source_ids"] = list(dict.fromkeys(job.get("source_ids",[]) + normalized.get("source_ids",[])))
+                    result=score(job,profile);job.update(result);jobs.append(job)
     jobs=deduplicate(jobs)
     for job in jobs:
         result=score(job,profile); job.update(result); job["relevant"]=result["relevant_vacancy"]
@@ -644,18 +691,48 @@ def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_re
     return raw, errors, requests
 
 
-def _flatten_raw(directory):
-    result={"brave":[],"himalayas":[]}
-    for source in result:
+def collect_with_ats(client, key, companies, *, enable_ats=False, include_existing=True, max_ats_requests=10, provider=None, company=None, sources=None, profile=None, max_brave_requests=8, source=None, day=None):
+    """Preserve existing collection behavior; direct ATS access is explicit opt-in."""
+    if include_existing:
+        raw, errors, requests = collect(client, key, False, sources, profile, max_brave_requests, source, day)
+    else:
+        raw, errors, requests = {"brave": [], "himalayas": []}, [], {"brave": 0, "himalayas": 0}
+    from job_radar_ats import collect_ats
+    raw["ats"] = {"greenhouse": [], "lever": [], "ashby": []}
+    raw["companies"] = {c["id"]: c for c in companies}
+    ats_errors=[]; ats_requests=0; statuses={}; ats_plan=[]
+    if enable_ats:
+        found, ats_errors, ats_requests, statuses, ats_plan = collect_ats(client, companies, max_ats_requests, provider, company, day)
+        raw["ats"] = found
+    return raw, errors+ats_errors, requests, ats_requests, statuses, ats_plan
+
+
+def _flatten_raw(directory, fixtures=None):
+    result={"brave":[],"himalayas":[],"ats":{"greenhouse":[],"lever":[],"ashby":[]},"companies":{}}
+    for source in ("brave", "himalayas"):
         path=Path(directory)/f"{source}.json"
         if not path.exists(): raise ValueError(f"Replay input is missing {path.name}")
         data=json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data,list): raise ValueError(f"Replay input {path.name} must contain a list")
         result[source]=data
+    for provider in result["ats"]:
+        path=Path(directory)/f"{provider}.json"
+        if path.exists():
+            data=json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data,list): raise ValueError(f"Replay input {path.name} must contain a list")
+            result["ats"][provider]=data
+    if fixtures:
+        fixture_dir=Path(fixtures)
+        for provider in result["ats"]:
+            path=fixture_dir/f"{provider}.json"
+            if path.exists():
+                data=json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data,list): raise ValueError(f"Replay input {path.name} must contain a list")
+                result["ats"][provider].extend(data)
     return result
 
 
-def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None):
+def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None, ats_meta=None):
     sources = sources or load_sources()
     queried_sources = queried_sources or {}
     opportunity_statuses={"individual vacancy","potential vacancy requiring verification"}
@@ -673,7 +750,7 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
     dup_groups=Counter(j.get("potential_duplicate_group") for j in jobs if j.get("potential_duplicate_group"))
     historical_brave=sum(v for k,v in queried_sources.items() if k!="himalayas")
     historical_himalayas=queried_sources.get("himalayas",0)
-    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Discovery metrics","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Individual vacancies: {sum(j.get('vacancy_status')=='individual vacancy' for j in jobs)}",f"- Potential vacancies: {sum(j.get('vacancy_status')=='potential vacancy requiring verification' for j in jobs)}",f"- Relevant vacancies: {len(relevant)}",f"- Recommended opportunities: {len(categories['Recommended'])}",f"- Stretch opportunities: {len(categories['Stretch opportunity'])}",f"- Relevant opportunities requiring verification: {sum(j.get('relevant_vacancy') and j.get('recommendation_category')=='Requires verification' for j in jobs)}",f"- Secondary opportunities: {len(categories['Secondary opportunity'])}",f"- Generic career leads: {len(career_leads)}",f"- Company profiles: {len(profiles)}",f"- Recruitment announcements: {len(recruitment_leads)}",f"- Non-vacancy results: {len(non_vacancies)}",f"- Excluded vacancies: {len(excluded_records)}",f"- Potential duplicate groups: {len(dup_groups)}",f"- Requests made this run: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Historical query batches represented in inputs: Brave {historical_brave}, Himalayas {historical_himalayas}",f"- Collection errors this run: {len(errors)}",f"- Estimated Brave credits this run: {requests['brave']} (one per request)","", "## Source performance", "", "Query-target batches are historical input provenance; result-domain counts use the returned URL host.","", "| Source / query target | Historical query batches | Unique result-domain records | Relevant vacancies |", "|---|---:|---:|---:|"]
+    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Discovery metrics","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Individual vacancies: {sum(j.get('vacancy_status')=='individual vacancy' for j in jobs)}",f"- Potential vacancies: {sum(j.get('vacancy_status')=='potential vacancy requiring verification' for j in jobs)}",f"- Relevant vacancies: {len(relevant)}",f"- Recommended opportunities: {len(categories['Recommended'])}",f"- Stretch opportunities: {len(categories['Stretch opportunity'])}",f"- Relevant opportunities requiring verification: {sum(j.get('relevant_vacancy') and j.get('recommendation_category')=='Requires verification' for j in jobs)}",f"- Secondary opportunities: {len(categories['Secondary opportunity'])}",f"- Generic career leads: {len(career_leads)}",f"- Company profiles: {len(profiles)}",f"- Recruitment announcements: {len(recruitment_leads)}",f"- Non-vacancy results: {len(non_vacancies)}",f"- Excluded vacancies: {len(excluded_records)}",f"- Potential duplicate groups: {len(dup_groups)}",f"- Requests made this run: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Historical query batches represented in inputs: Brave {historical_brave}, Himalayas {historical_himalayas}",f"- Collection errors this run: {len(errors)}",f"- Estimated Brave credits this run: {requests['brave']} (one per request)","", "## Source performance", "", "Query-target batches are historical input provenance; result-domain counts use the returned URL host. Enabled status in this table refers to the Brave/Himalayas source registry; direct ATS board status is reported separately.","", "| Source / query target | Historical query batches | Unique result-domain records | Relevant vacancies |", "|---|---:|---:|---:|"]
     result_counts=Counter(src for j in jobs for src in j.get("source_ids",j.get("source",[])))
     relevant_counts=Counter(src for j in relevant for src in j.get("source_ids",j.get("source",[])))
     registered_ids=set()
@@ -684,6 +761,17 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
         lines.append(f"| Result domain `{sid}` | — | {result_counts[sid]} | {relevant_counts.get(sid,0)} |")
     if queried_sources.get("general"):
         lines.append(f"| General role query target | {queried_sources['general']} | — | — |")
+    if ats_meta:
+        planned_companies={p["company"]["company_id"] for p in ats_meta.get("plan",[])}
+        status_values=list(ats_meta.get("statuses",{}).values())
+        success_count=sum(v.startswith("queried_") for v in status_values)
+        attempted_count=sum(v!="provider_restriction" for v in status_values)
+        lines.extend(["", "## Direct ATS coverage", "", f"- Direct ATS discovery enabled this run: {'yes' if ats_meta.get('enabled') else 'no'}", f"- ATS requests this run: {ats_meta.get('requests',0)} / {ats_meta.get('budget',10)}", f"- ATS companies planned: {len(planned_companies)}", f"- ATS board requests attempted: {attempted_count}", f"- Successful ATS boards: {success_count}", f"- ATS boards with failures or restrictions: {sum(not v.startswith('queried_') for v in status_values)}", f"- Raw direct ATS vacancies: {sum(totals.get(p,0) for p in ('greenhouse','lever','ashby'))}", f"- Posting dates available from ATS records: {sum(bool(j.get('posting_date')) for j in jobs if j.get('provider_job_id'))}", "", "| Provider | Raw vacancies | Unique records | Relevant vacancies |", "|---|---:|---:|---:|"])
+        for provider in ("greenhouse","lever","ashby"):
+            records=[j for j in jobs if provider in j.get("source_ids",[]) or j.get("provider_job_id") and j.get("source",[None])[0]==provider]
+            lines.append(f"| {provider} | {totals.get(provider,0)} | {sum(provider in j.get('source_ids',[]) for j in records)} | {sum(bool(j.get('relevant_vacancy')) for j in records)} |")
+        board_status_lines=[f"- `{k}`: {v}" for k,v in sorted(ats_meta.get("statuses",{}).items())] or ["- None"]
+        lines.extend(["", "Board statuses:", *board_status_lines, ""])
     if plan: lines.extend(["", "Planned Brave queries:", *[f"- `{p['query']}`" for p in plan]])
     def location_summary(j):
         loc=j.get("location")
@@ -705,7 +793,7 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
     recruitment_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('original_job_url') or 'URL unavailable'}" for j in recruitment_leads] or ["- None"]
     non_vac_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('source_ids',[])} | {j.get('original_job_url') or 'URL unavailable'}" for j in non_vacancies] or ["- None"]
     error_lines=[f"- {error}" for error in errors] or ["- None"]
-    lines.extend(["", "## Company and career leads","",*lead_lines,"", "## Recruitment announcements","",*recruitment_lines,"", "## Exclusion summary","",*exclusion_lines,"", "## Non-vacancy results","",*non_vac_lines,"", "## Collection errors","",*error_lines,"", "## Known limitations","", "- Brave snippets can omit employer, location, vacancy status, and requirements; ambiguous records remain potential or unknown.", "- Candidate experience categories are reported separately and are not aggregated into a single years figure.", "- Requirement parsing is deterministic and may miss paraphrases; unconfirmed qualifications are not asserted as gaps.", "- Himalayas pubDate is an update timestamp, not a posting date. Scores are relevance indicators, not hiring probabilities.", "- Candidate sources are registry entries only; no direct integrations, scraping, pagination, or retries are used.", ""])
+    lines.extend(["", "## Company and career leads","",*lead_lines,"", "## Recruitment announcements","",*recruitment_lines,"", "## Exclusion summary","",*exclusion_lines,"", "## Non-vacancy results","",*non_vac_lines,"", "## Collection errors","",*error_lines,"", "## Known limitations","", "- Brave snippets can omit employer, location, vacancy status, and requirements; ambiguous records remain potential or unknown.", "- Candidate experience categories are reported separately and are not aggregated into a single years figure.", "- Requirement parsing is deterministic and may miss paraphrases; unconfirmed qualifications are not asserted as gaps.", "- Himalayas pubDate is an update timestamp, not a posting date. Scores are relevance indicators, not hiring probabilities.", "- Greenhouse does not document list pagination; Lever pagination uses its documented skip/limit fields and shares the ATS request cap.", "- Ashby prohibits aggregation tools using the public Job Postings API; adapter fixtures may be replayed offline, but network calls are blocked.", "- Remote flags do not establish applicant-country eligibility; ATS country fields and descriptions are incomplete.", ""])
     return "\n".join(lines)
 
 
@@ -713,6 +801,8 @@ def write_outputs(output_dir, raw, jobs, text):
     out=Path(output_dir);out.mkdir(parents=True,exist_ok=True)
     for name,value in (("brave",raw["brave"]),("himalayas",raw["himalayas"]),("jobs",jobs)):
         (out/f"{name}.json").write_text(json.dumps(value,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+    for provider in ("greenhouse", "lever", "ashby"):
+        (out/f"{provider}.json").write_text(json.dumps(raw.get("ats",{}).get(provider,[]),indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     (out/"report.md").write_text(text,encoding="utf-8")
 
 
@@ -726,10 +816,31 @@ def main(argv=None):
     parser.add_argument("--profile",type=Path,default=DEFAULT_PROFILE)
     parser.add_argument("--source",help="Select one configured source id")
     parser.add_argument("--max-brave-requests",type=int,default=8,help="Brave request budget (default 8; values above 8 are capped)")
+    parser.add_argument("--ats",action="store_true",help="Explicitly enable public ATS board discovery")
+    parser.add_argument("--ats-only",action="store_true",help="Run only selected direct ATS boards (explicit live API opt-in)")
+    parser.add_argument("--max-ats-requests",type=int,default=10,help="Total ATS request budget, including Lever pages (maximum 10)")
+    parser.add_argument("--ats-provider",choices=("greenhouse","lever","ashby"),help="Limit ATS plan or collection to one provider")
+    parser.add_argument("--company",help="Limit ATS plan or collection to a configured company/board ID")
+    parser.add_argument("--plan-ats",action="store_true",help="Print configured ATS board plan without requests")
+    parser.add_argument("--list-companies",action="store_true",help="List company board registry entries without requests")
+    parser.add_argument("--ats-fixtures",type=Path,help="Add provider JSON fixtures during offline replay")
     args=parser.parse_args(argv)
     try:
         sources=load_sources(args.config);profile=load_profile(args.profile)
+        from job_radar_ats import load_companies, plan_ats
+        companies=load_companies(ROOT/"config"/"companies.toml")
+        if not 0 <= args.max_ats_requests <= 10: raise ValueError("--max-ats-requests must be between 0 and 10")
         plan=plan_search(sources,profile,args.max_brave_requests,args.source)
+        ats_plan=plan_ats(companies,args.max_ats_requests,args.ats_provider,args.company)
+        if args.list_companies:
+            for c in companies: print(f"{c['id']} [{c['ats_provider']}; {'enabled' if c['enabled'] else 'disabled'}; {c['verification_status']}]: {c['name']} / board={c['board_identifier'] or 'unverified'}")
+            return 0
+        if args.plan_ats:
+            print(f"Company registry: {(ROOT/'config'/'companies.toml').resolve()}")
+            print(f"ATS request budget: {args.max_ats_requests} (hard maximum 10)")
+            if not ats_plan: print("No enabled verified boards match the selection.")
+            for p in ats_plan: print(f"{p['provider']} [{p['company']['id']}]: {p['company']['name']} board={p['company']['board_identifier']}")
+            return 0
         if args.plan:
             print(f"Sources config: {args.config.resolve()}")
             print(f"Candidate profile: {args.profile.resolve()}")
@@ -741,24 +852,33 @@ def main(argv=None):
             return 0
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat()
         if args.replay:
-            raw=_flatten_raw(args.replay);errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"
+            raw=_flatten_raw(args.replay,args.ats_fixtures);raw["companies"]={c["id"]:c for c in companies};errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"
             queried=Counter()
             for entry in raw["brave"]:
                 queried[entry.get("query_source_id",entry.get("source_id")) or "general"]+=1
             queried["himalayas"]+=len(raw["himalayas"])
+            ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":[],"statuses":{}}
         else:
             load_dotenv();mode="dry run" if args.dry_run else "live"; api_key=os.getenv("BRAVE_API_KEY")
             with httpx.Client(timeout=15.0,follow_redirects=False) as client:
-                raw,errors,requests=collect(client,api_key,args.dry_run,sources,profile,args.max_brave_requests,args.source)
+                if (args.ats or args.ats_only) and not args.dry_run:
+                    raw,errors,requests,ats_requests,ats_statuses,actual_ats_plan=collect_with_ats(client,api_key,companies,max_ats_requests=args.max_ats_requests,include_existing=not args.ats_only,provider=args.ats_provider,company=args.company,sources=sources,profile=profile,max_brave_requests=args.max_brave_requests,source=args.source)
+                    requests["ats"]=ats_requests
+                    ats_meta={"enabled":True,"requests":ats_requests,"budget":args.max_ats_requests,"plan":actual_ats_plan,"statuses":ats_statuses}
+                else:
+                    raw,errors,requests=collect(client,api_key,args.dry_run,sources,profile,args.max_brave_requests,args.source)
+                    ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":ats_plan,"statuses":{}}
             queried=Counter()
             for p in (plan[:requests["brave"]] if api_key and not args.dry_run else []):
                 queried[p["source_id"] or "general"]+=1
             if requests["himalayas"]:
                 queried["himalayas"]+=requests["himalayas"]
         jobs,totals=process(raw,discovered,sources,profile)
-        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried)
+        if args.replay:
+            ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":[],"statuses":{}}
+        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta)
         write_outputs(args.output_dir,raw,jobs,text)
-        print(f"Processed {len(jobs)} unique results; requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}; errors: {len(errors)}. See {args.output_dir/'report.md'}")
+        print(f"Processed {len(jobs)} unique results; requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}, ATS {requests.get('ats',0)}; errors: {len(errors)}. See {args.output_dir/'report.md'}")
         return 1 if errors else 0
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         parser.error(str(exc))

@@ -1,0 +1,44 @@
+# Verified public ATS board identifiers. Direct discovery remains explicit opt-in.
+# Each [[companies]] record represents one board; repeated company_id values allow multiple boards.
+
+[[companies]]
+id = "xendit-greenhouse"
+company_id = "xendit"
+name = "Xendit"
+website_url = "https://www.xendit.co/"
+careers_page_url = "https://www.xendit.co/en/careers"
+ats_provider = "greenhouse"
+board_identifier = "xendit"
+geographic_focus = ["Indonesia", "Southeast Asia"]
+priority = 1
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://www.xendit.co/en/careers", "https://job-boards.greenhouse.io/xendit"]
+
+[[companies]]
+id = "nium-lever"
+company_id = "nium"
+name = "Nium"
+website_url = "https://www.nium.com/"
+careers_page_url = "https://www.nium.com/careers"
+ats_provider = "lever"
+board_identifier = "nium"
+geographic_focus = ["International", "Indonesia"]
+priority = 2
+enabled = true
+verification_status = "verified"
+verification_evidence = ["https://www.nium.com/careers", "https://jobs.lever.co/nium"]
+
+[[companies]]
+id = "bjak-ashby"
+company_id = "bjak"
+name = "BJAK"
+website_url = "https://bjak.my/"
+careers_page_url = "https://jobs.ashbyhq.com/bjakcareer"
+ats_provider = "ashby"
+board_identifier = "bjakcareer"
+geographic_focus = ["Southeast Asia"]
+priority = 3
+enabled = false
+verification_status = "provider_restriction_review"
+verification_evidence = ["https://jobs.ashbyhq.com/bjakcareer", "https://developers.ashbyhq.com/docs/integration-partners"]

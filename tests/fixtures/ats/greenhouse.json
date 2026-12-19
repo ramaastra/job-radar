@@ -1,0 +1,22 @@
+[
+  {
+    "company_board_id": "xendit-greenhouse",
+    "company_id": "xendit",
+    "company_name": "Xendit",
+    "response": {
+      "jobs": [
+        {
+          "id": 987654,
+          "title": "Backend Developer",
+          "updated_at": "2026-12-01T10:00:00Z",
+          "first_published": "2026-11-28T10:00:00Z",
+          "location": {"name": "Jakarta, Indonesia"},
+          "absolute_url": "https://job-boards.greenhouse.io/xendit/jobs/987654",
+          "content": "<p>Build APIs with Python and Django.</p>",
+          "departments": [{"name": "Engineering"}],
+          "offices": [{"location": "Jakarta"}]
+        }
+      ]
+    }
+  }
+]

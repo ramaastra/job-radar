@@ -1,0 +1,26 @@
+[
+  {
+    "company_board_id": "bjak-ashby",
+    "company_id": "bjak",
+    "company_name": "BJAK",
+    "response": {
+      "jobs": [
+        {
+          "id": "ashby-31",
+          "title": "Full Stack Engineer",
+          "location": "Kuala Lumpur",
+          "secondaryLocations": [{"location": "Remote"}],
+          "department": "Engineering",
+          "team": "Product",
+          "isRemote": true,
+          "workplaceType": "Hybrid",
+          "employmentType": "FullTime",
+          "descriptionHtml": "<p>Build product software.</p>",
+          "publishedAt": "2026-12-01T00:00:00Z",
+          "jobUrl": "https://jobs.ashbyhq.com/bjakcareer/ashby-31",
+          "applyUrl": "https://jobs.ashbyhq.com/bjakcareer/ashby-31/application"
+        }
+      ]
+    }
+  }
+]

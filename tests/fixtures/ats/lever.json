@@ -1,0 +1,19 @@
+[
+  {
+    "company_board_id": "nium-lever",
+    "company_id": "nium",
+    "company_name": "Nium",
+    "response": [
+      {
+        "id": "lever-42",
+        "text": "Software Engineer",
+        "categories": {"location": "Jakarta, Indonesia", "allLocations": ["Jakarta, Indonesia"], "commitment": "Full-time", "team": "Engineering"},
+        "country": "ID",
+        "description": "<p>Develop backend services.</p>",
+        "hostedUrl": "https://jobs.lever.co/nium/lever-42",
+        "applyUrl": "https://jobs.lever.co/nium/lever-42/apply",
+        "workplaceType": "hybrid"
+      }
+    ]
+  }
+]
