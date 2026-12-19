@@ -87,7 +87,7 @@ job-radar --ats-only --ats-provider lever --company nium-lever --max-ats-request
 job-radar --replay output/poc-v2.1-live --ats-fixtures tests/fixtures/ats --output-dir output/poc-v3-combined-replay
 ```
 
-`--plan-ats`, `--list-companies`, `--plan`, `--dry-run`, and `--replay` make zero API requests. Offline fixtures are synthetic and do not verify live connectivity. Ashby stays blocked even when selected.
+`--plan-ats`, `--list-companies`, `--plan`, `--dry-run`, and `--replay` make zero API requests. Offline fixtures are synthetic and do not verify live connectivity. `--plan-ats --ats-provider ashby` explains the restriction; actual Ashby discovery selection is rejected before requests.
 
 ## Source coverage
 

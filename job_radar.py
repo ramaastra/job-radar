@@ -838,6 +838,7 @@ def main(argv=None):
         if args.plan_ats:
             print(f"Company registry: {(ROOT/'config'/'companies.toml').resolve()}")
             print(f"ATS request budget: {args.max_ats_requests} (hard maximum 10)")
+            if args.ats_provider=="ashby": print("Ashby discovery is blocked: its official integration guidance does not support tools aggregating Job Postings API postings.")
             if not ats_plan: print("No enabled verified boards match the selection.")
             for p in ats_plan: print(f"{p['provider']} [{p['company']['id']}]: {p['company']['name']} board={p['company']['board_identifier']}")
             return 0
@@ -850,6 +851,9 @@ def main(argv=None):
                     print(f"himalayas [q={q}; country=Indonesia; seniority=Entry-level,Junior,Mid-level; employment_type=Full Time,Contractor]")
             for p in plan: print(f"{p['source_id'] or 'general'} [{p['query_type']}]: {p['query']}")
             return 0
+        if args.ats_provider=="ashby" and (args.ats or args.ats_only) and not args.dry_run:
+            from job_radar_ats import ASHBY_AGGREGATION_RESTRICTION
+            raise ValueError(ASHBY_AGGREGATION_RESTRICTION)
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat()
         if args.replay:
             raw=_flatten_raw(args.replay,args.ats_fixtures);raw["companies"]={c["id"]:c for c in companies};errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"

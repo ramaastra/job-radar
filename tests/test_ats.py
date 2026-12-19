@@ -179,6 +179,15 @@ def test_plan_and_registry_commands_make_no_network_requests(monkeypatch, capsys
     assert jr.main(["--list-companies"])==0
 
 
+def test_ashby_cli_selection_reports_restriction_without_network(monkeypatch,capsys):
+    monkeypatch.setattr(jr.httpx,"Client",lambda **kw: (_ for _ in ()).throw(AssertionError("network used")))
+    assert jr.main(["--plan-ats","--ats-provider","ashby"])==0
+    assert "Ashby discovery is blocked" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        jr.main(["--ats-only","--ats-provider","ashby"])
+    assert "does not support tools that aggregate" in capsys.readouterr().err
+
+
 def test_dry_run_does_not_make_requests_even_with_ats_flag(tmp_path, monkeypatch):
     calls=[]; original=jr.httpx.Client
     def handler(request): calls.append(request); return httpx.Response(200,json={})
