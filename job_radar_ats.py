@@ -156,8 +156,9 @@ def response_items(provider, data):
     return [item for item in items if provider != "ashby" or item.get("isListed") is not False]
 
 
-def collect_ats(client, companies, max_requests=MAX_ATS_REQUESTS, provider=None, company=None, day=None):
-    plan = plan_ats(companies, max_requests, provider, company, day)
+def collect_ats(client, companies, max_requests=MAX_ATS_REQUESTS, provider=None, company=None, day=None, planned=None):
+    # CLI inspection and collection can pass the same precomputed plan, preventing drift.
+    plan = plan_ats(companies, max_requests, provider, company, day) if planned is None else planned
     raw = {p: [] for p in PROVIDERS}
     errors, statuses, requests = [], {}, 0
     pages=deque((entry["company"], entry["provider"], 0) for entry in plan if entry["provider"] != "ashby")

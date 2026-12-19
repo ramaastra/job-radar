@@ -172,6 +172,45 @@ def test_ats_only_collection_does_not_plan_brave_or_himalayas():
     assert raw["ats"]["greenhouse"] and not errors and statuses["gh"]=="queried_zero_vacancies"
 
 
+@pytest.mark.parametrize("mode,provider,board,host,path,response",[
+    ("--ats-only","greenhouse","xendit-greenhouse","boards-api.greenhouse.io","/v1/boards/xendit/jobs",{"jobs":[]}),
+    ("--ats-only","lever","nium-lever","api.lever.co","/v0/postings/nium",[]),
+    ("--ats","greenhouse","xendit-greenhouse","boards-api.greenhouse.io","/v1/boards/xendit/jobs",{"jobs":[]}),
+    ("--ats","lever","nium-lever","api.lever.co","/v0/postings/nium",[]),
+])
+def test_company_specific_live_cli_plan_is_used_by_mocked_collection(tmp_path,monkeypatch,capsys,mode,provider,board,host,path,response):
+    real_client=jr.httpx.Client;calls=[]
+    def handler(request):
+        calls.append(request)
+        if request.url.host==host: return httpx.Response(200,json=response)
+        if request.url.host=="api.search.brave.com": return httpx.Response(200,json={"web":{"results":[]}})
+        if request.url.host=="himalayas.app": return httpx.Response(200,json={"jobs":[]})
+        pytest.fail(f"unexpected mocked request host {request.url.host}")
+    if mode=="--ats": monkeypatch.setenv("BRAVE_API_KEY","mock-key")
+    monkeypatch.setattr(jr.httpx,"Client",lambda **kwargs: real_client(transport=httpx.MockTransport(handler),**kwargs))
+    planned=ats.plan_ats(ats.load_companies(jr.ROOT/"config"/"companies.toml"),1,provider,board)
+    assert len(planned)==1 and planned[0]["company"]["id"]==board
+    output=tmp_path/f"{mode[2:]}-{provider}"
+    result=jr.main([mode,"--ats-provider",provider,"--company",board,"--max-ats-requests","1","--output-dir",str(output)])
+    direct_calls=[call for call in calls if call.url.host==host]
+    assert result==0 and len(direct_calls)==1
+    assert direct_calls[0].url.path==path
+    assert len(calls)==(1 if mode=="--ats-only" else 12)
+    report=(output/"report.md").read_text()
+    assert "ATS requests this run: 1 / 1" in report
+    assert "ATS companies planned: 1" in report
+    assert "ATS board requests attempted: 1" in report
+    assert "Successful ATS boards: 1" in report
+    assert "no companies were planned" not in capsys.readouterr().out
+
+
+def test_enabled_ats_with_empty_plan_has_explicit_diagnostic():
+    with httpx.Client(transport=httpx.MockTransport(lambda request: pytest.fail("request should not happen"))) as client:
+        _,errors,requests,count,statuses,plan=jr.collect_with_ats(client,None,[],enable_ats=True,include_existing=False,max_ats_requests=1)
+    assert not plan and count==0 and requests=={"brave":0,"himalayas":0}
+    assert any("no companies were planned" in error for error in errors)
+
+
 def test_plan_and_registry_commands_make_no_network_requests(monkeypatch, capsys):
     monkeypatch.setattr(jr.httpx,"Client",lambda **kw: (_ for _ in ()).throw(AssertionError("network used")))
     assert jr.main(["--plan-ats","--company","xendit"])==0

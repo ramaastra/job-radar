@@ -691,7 +691,7 @@ def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_re
     return raw, errors, requests
 
 
-def collect_with_ats(client, key, companies, *, enable_ats=False, include_existing=True, max_ats_requests=10, provider=None, company=None, sources=None, profile=None, max_brave_requests=8, source=None, day=None):
+def collect_with_ats(client, key, companies, *, enable_ats=False, include_existing=True, max_ats_requests=10, provider=None, company=None, planned=None, sources=None, profile=None, max_brave_requests=8, source=None, day=None):
     """Preserve existing collection behavior; direct ATS access is explicit opt-in."""
     if include_existing:
         raw, errors, requests = collect(client, key, False, sources, profile, max_brave_requests, source, day)
@@ -702,7 +702,9 @@ def collect_with_ats(client, key, companies, *, enable_ats=False, include_existi
     raw["companies"] = {c["id"]: c for c in companies}
     ats_errors=[]; ats_requests=0; statuses={}; ats_plan=[]
     if enable_ats:
-        found, ats_errors, ats_requests, statuses, ats_plan = collect_ats(client, companies, max_ats_requests, provider, company, day)
+        found, ats_errors, ats_requests, statuses, ats_plan = collect_ats(client, companies, max_ats_requests, provider, company, day, planned)
+        if not ats_plan:
+            ats_errors.append("ATS discovery is enabled but no companies were planned for this selection; check the company registry, filters, and request budget.")
         raw["ats"] = found
     return raw, errors+ats_errors, requests, ats_requests, statuses, ats_plan
 
@@ -866,7 +868,7 @@ def main(argv=None):
             load_dotenv();mode="dry run" if args.dry_run else "live"; api_key=os.getenv("BRAVE_API_KEY")
             with httpx.Client(timeout=15.0,follow_redirects=False) as client:
                 if (args.ats or args.ats_only) and not args.dry_run:
-                    raw,errors,requests,ats_requests,ats_statuses,actual_ats_plan=collect_with_ats(client,api_key,companies,max_ats_requests=args.max_ats_requests,include_existing=not args.ats_only,provider=args.ats_provider,company=args.company,sources=sources,profile=profile,max_brave_requests=args.max_brave_requests,source=args.source)
+                    raw,errors,requests,ats_requests,ats_statuses,actual_ats_plan=collect_with_ats(client,api_key,companies,enable_ats=True,max_ats_requests=args.max_ats_requests,include_existing=not args.ats_only,provider=args.ats_provider,company=args.company,planned=ats_plan,sources=sources,profile=profile,max_brave_requests=args.max_brave_requests,source=args.source)
                     requests["ats"]=ats_requests
                     ats_meta={"enabled":True,"requests":ats_requests,"budget":args.max_ats_requests,"plan":actual_ats_plan,"statuses":ats_statuses}
                 else:
