@@ -27,6 +27,7 @@ HIMALAYAS_URL = "https://himalayas.app/jobs/api/search"
 TRACKING = {"fbclid", "gclid", "dclid", "msclkid", "ref", "referrer", "source", "campaign", "tracking"}
 DEFAULT_SOURCE_CONFIG = ROOT / "config" / "sources.toml"
 DEFAULT_PROFILE = ROOT / "config" / "candidate.toml"
+LOCAL_PROFILE = ROOT / "config" / "candidate.local.toml"
 
 
 def clean(value):
@@ -77,6 +78,8 @@ def load_sources(path=DEFAULT_SOURCE_CONFIG):
 
 def load_profile(path=DEFAULT_PROFILE):
     profile = _read_toml(path)
+    if Path(path).resolve() == DEFAULT_PROFILE.resolve() and LOCAL_PROFILE.exists():
+        profile.update(_read_toml(LOCAL_PROFILE))
     for key in ("primary_roles", "secondary_roles", "preferred_technologies", "additional_technologies", "seniority", "employment", "work_arrangements"):
         if not isinstance(profile.get(key), list) or not profile[key]:
             raise ValueError(f"Candidate profile requires non-empty {key}")
@@ -84,6 +87,14 @@ def load_profile(path=DEFAULT_PROFILE):
     profile.setdefault("personal_project_technologies", [])
     profile.setdefault("candidate_timezone", "Asia/Makassar")
     profile.setdefault("experience_years", "unknown")
+    profile.setdefault("professional_experience_months", {"full_time": "unknown", "internship": "unknown", "project_based": "unknown"})
+    profile.setdefault("confirmed_qualification_gaps", [])
+    for key in ("professional_technologies","personal_project_technologies","confirmed_qualification_gaps"):
+        if not isinstance(profile[key],list) or any(not isinstance(x,str) or not x.strip() for x in profile[key]):
+            raise ValueError(f"Candidate profile {key} must be an array of non-empty strings")
+    months=profile["professional_experience_months"]
+    if not isinstance(months,dict) or any(k not in months or (months[k] != "unknown" and (not isinstance(months[k],int) or months[k]<0)) for k in ("full_time","internship","project_based")):
+        raise ValueError("professional_experience_months must keep full_time, internship, and project_based months separate")
     profile.setdefault("available_working_hours", "unknown")
     if profile["candidate_timezone"] != "Asia/Makassar":
         # The timezone remains configurable; validation is performed by ZoneInfo below.
@@ -170,22 +181,51 @@ def plan_search(sources=None, profile=None, max_brave_requests=DEFAULT_MAX_BRAVE
 
 def classify_vacancy(source_id, url, title=None, metadata=None, source_map=None):
     metadata = metadata or {}
-    text = " ".join(str(x or "") for x in (url, title)).lower()
+    description = clean(metadata.get("description")) or clean(metadata.get("snippet")) or ""
+    text = " ".join(str(x or "") for x in (url, title, description)).lower()
+    path = (urlsplit(url).path if url else "").lower()
     source = (source_map or {}).get(source_id, {})
     patterns = source.get("vacancy_url_patterns", [])
     if any(re.search(p, url or "", re.I) for p in patterns):
         return "individual vacancy"
     if source_id == "himalayas" and metadata.get("guid"):
         return "individual vacancy"
-    if any(x in text for x in ("/jobs/search", "/jobs?", "/search?", "/career", "/careers", "job-search", "jobsearch")):
-        if "search" in text:
-            return "generic job search page"
-        return "company career listing page"
-    if "/jobs/" in text or "/job/" in text or "/loker/" in text:
-        return "unknown"
-    if re.search(r"job|hiring|recruit|career|lowongan", text):
-        return "recruitment-related content"
-    return "unknown"
+    host = (urlsplit(url).hostname or "").lower() if url else ""
+    if re.search(r"linkedin\.com/company/", (url or "").lower()):
+        return "company profile"
+    if re.search(r"linkedin\.com/in/", (url or "").lower()):
+        return "non-vacancy content"
+    if host.endswith("wellfound.com") and path in ("", "/", "/login", "/signup"):
+        return "company profile"
+    if re.search(r"(?:/jobs?/search|/search|/site/explore/|/jobs/?$|/lowongan(?:-dalam-negeri)?/?$|/opportunities/jobs/?$|/job-search)", path):
+        return "generic job search or category page"
+    if re.search(r"(?:^|/)careers?(?:/|$)", path) and source_id not in {"linkedin_jobs", "indeed"}:
+        return "company career page"
+    if "indeed.com" in host and re.search(r"/salar(?:y|ies)(?:/|$)|/cmp/.+/salar(?:y|ies)", path):
+        return "non-vacancy content"
+    if host.endswith("apple.com") and "/newsroom/" in path:
+        return "non-vacancy content"
+    if any(x in host for x in ("instagram.com", "tiktok.com")) and not re.search(r"\b(hiring|we are looking|apply now|job opening|vacancy|lowongan)\b", text):
+        return "non-vacancy content"
+    if re.search(r"/(?:news|article|articles|blog|info|services?)/", path) or re.search(r"\b(?:news article|press release|hosting provider|salary information|developer academy)\b", text):
+        return "non-vacancy content"
+    recruitment = bool(re.search(r"\b(hiring|we are looking for|job opening|vacancy|vacancies|apply now|lowongan kerja|join our team)\b", text))
+    title_looks_role = bool(re.search(r"\b(engineer|developer|programmer|designer|analyst|manager|specialist|intern|driver|staff)\b", title or "", re.I))
+    social_domain=any(domain in host for domain in ("threads.net", "facebook.com", "instagram.com", "tiktok.com")) or ("linkedin.com" in host and "/posts/" in path)
+    if social_domain and recruitment and (title_looks_role or re.search(r"\b(software engineer|developer|programmer|backend|frontend|full.?stack|web developer)\b", description, re.I)):
+        return "potential vacancy requiring verification"
+    if social_domain and recruitment:
+        return "recruitment announcement"
+    if recruitment and title_looks_role and re.search(r"/(?:job|jobs|career|careers|lowongan)/", path):
+        return "potential vacancy requiring verification"
+    # Public vacancy pages may have provider-specific paths that are not yet verified.
+    if re.search(r"/(?:job|jobs)/[^/]+(?:-\d+)?/?$", path) and title_looks_role:
+        return "potential vacancy requiring verification"
+    if title_looks_role and re.search(r"/lowongan/[^/]+", path):
+        return "potential vacancy requiring verification"
+    if recruitment and title_looks_role:
+        return "recruitment announcement"
+    return "unknown" if not title and not description else "non-vacancy content"
 
 
 def source_for_url(url, sources):
@@ -233,27 +273,31 @@ def _eligibility(source, item, location, remote, profile=None):
         verification.append("verify residency, citizenship, or work authorization requirements")
     if re.search(r"(?:overlap|working hours|work hours|business hours|timezone|time zone).{0,40}(?:uk|gmt|bst|pst|est|utc|hours?)", text):
         verification.append("confirm required working-hour overlap; candidate availability is unknown")
+    title_country=re.search(r"\((China|United States|US|UK|India|Australia|Canada)\)",str(item.get("title") or ""),re.I)
+    if title_country and isinstance(restrictions,list) and any(str(x).lower() in {"indonesia","id"} for x in restrictions):
+        verification.append(f"verify title location label ({title_country.group(1)}) against structured Indonesia eligibility")
     return status, reasons, verification
 
 
 def classify_role(title, metadata=None, profile=None, description=""):
     metadata = metadata or {}; profile = profile or load_profile()
-    t = re.sub(r"\s+", " ", f"{title or ''} {description or ''}".lower())
-    if re.search(r"\b(mechanical|civil|electrical|firmware|embedded|help ?desk|network administrator|technical support|sales engineer|engineering manager|engineering director|head of engineering|cto|vp engineering)\b", title or "", re.I):
+    t = re.sub(r"\s+", " ", f"{title or ''}".lower())
+    combined = re.sub(r"\s+", " ", f"{title or ''} {description or ''}".lower())
+    if re.search(r"\b(mechanical|civil|electrical|firmware|embedded|help ?desk|network administrator|technical support|sales engineer|engineering manager|engineering director|head of engineering|cto|vp engineering|assistant driver|delivery driver|truck driver)\b", title or "", re.I):
         return "non_development", "clearly unrelated or management role"
-    if re.search(r"\b(not a developer job|not a software development role|ai training|train(?:ing)? .{0,35}(?:ai|language models)|code evaluation|evaluate (?:ai|model|llm)|model evaluation|data annotation|labeling tasks|human feedback|rlhf)\b", t):
+    if re.search(r"\b(not a developer job|not a software development role|ai training|train(?:ing)? .{0,35}(?:ai|language models)|code evaluation|evaluate (?:ai|model|llm)|model evaluation|data annotation|labeling tasks|human feedback|rlhf)\b", combined):
         return "ai_training", "AI training, evaluation, or task-based work rather than conventional development employment"
     if re.search(r"\b(intern|internship)\b", t): return "internship", "internship role"
     if re.search(r"\b(android|ios|iphone|ipad|swift|swiftui|kotlin|jetpack compose)\b", t): return "native_mobile", "native mobile specialization"
     if re.search(r"\b(devops|site reliability|sre|infrastructure engineer|cloud engineer)\b", t): return "infrastructure_devops", "infrastructure or DevOps specialization"
     if re.search(r"\b(security engineer|application security|security analyst)\b", t): return "security_engineering", "security specialization"
     if re.search(r"\b(machine learning engineer|ml engineer|research scientist|deep learning)\b", t): return "specialized_machine_learning", "specialized machine learning role"
-    if re.search(r"\b(ai application developer|ai application engineer)\b", t): return "ai_application", "AI-enabled application development"
+    if re.search(r"\b(ai application developer|ai application engineer|ai engineer\s*\(?(?:llm|application))\b", t): return "ai_application", "AI-enabled application development"
     if re.search(r"\b(full[ -]?stack)\b", t): return "full_stack", "full-stack development"
     if re.search(r"\b(front[ -]?end|frontend)\b", t): return "frontend", "frontend development"
     if re.search(r"\b(back[ -]?end|backend)\b", t): return "backend", "backend development"
     if re.search(r"\b(web developer|web engineer)\b", t): return "web_development", "web development"
-    if re.search(r"\b(ai application|application developer|software developer|software engineer|programmer)\b", t): return "general_software", "general software development"
+    if re.search(r"\b(ai application|application developer|software developer|software engineer|programmer|ai engineer)\b", t): return "general_software", "general software development"
     return "unknown", "role evidence is insufficient"
 
 
@@ -290,7 +334,15 @@ def normalize(source, item, discovered, source_map=None, profile=None):
     excluded_categories = set(profile.get("excluded_role_categories", ["non_development", "ai_training", "native_mobile"]))
     role_status = "compatible" if role_category in primary_categories else "secondary" if role_category in secondary_categories else "excluded" if role_category in excluded_categories else "unknown"
     seniority_status, seniority_reason = classify_seniority(title, item.get("seniority"), desc)
-    vacancy = classify_vacancy(item.get("_source_id") or source, original, title, metadata, source_map)
+    vacancy_source=item.get("_source_id") or source
+    vacancy = classify_vacancy(vacancy_source, original, title, metadata, source_map)
+    patterns=(source_map or {}).get(vacancy_source,{}).get("vacancy_url_patterns",[])
+    if any(re.search(p, original or "", re.I) for p in patterns): vacancy_evidence=["matched configured individual-vacancy URL pattern"]
+    elif vacancy_source=="himalayas" and metadata.get("guid"): vacancy_evidence=["Himalayas API returned a vacancy GUID"]
+    elif vacancy=="potential vacancy requiring verification": vacancy_evidence=["job-like URL and/or explicit role and recruitment evidence; page identity needs checking"]
+    elif vacancy in {"generic job search or category page","company career page","company profile","recruitment announcement"}: vacancy_evidence=["URL path or page metadata indicates a discovery or recruitment lead"]
+    elif vacancy=="non-vacancy content": vacancy_evidence=["URL/title indicates informational, salary, news, or unrelated content"]
+    else: vacancy_evidence=["no positive vacancy evidence found"]
     eligibility, eligibility_reasons, eligibility_verification = _eligibility(source, item, location, arrangement == "Remote", profile)
     updated = None
     if source == "himalayas" and item.get("pubDate") is not None:
@@ -308,35 +360,60 @@ def normalize(source, item, discovered, source_map=None, profile=None):
       "seniority_reason": seniority_reason, "posting_date": None, "updated_at": updated, "description": desc,
       "description_completeness": "complete" if source == "himalayas" and item.get("description") else ("partial" if desc else "missing"),
       "original_job_url": original, "application_url": app, "source": [provenance], "source_ids": [provenance],
-      "discovery_timestamp": discovered, "vacancy_status": vacancy, "indonesia_eligibility": eligibility,
+      "discovery_timestamp": discovered, "vacancy_status": vacancy, "vacancy_evidence": vacancy_evidence, "indonesia_eligibility": eligibility,
       "role_status": role_status, "role_category": role_category, "role_reason": role_reason,
       "eligibility_reasons": eligibility_reasons, "verification_requirements": eligibility_verification,
       "timezone_restrictions": item.get("timezoneRestrictions"), "work_hour_restrictions": extract_work_hour_restrictions(desc),
       "experience_requirement": experience_requirement, "qualification_requirements": requirements,
-      "qualification_alignment": "unknown", "qualification_gaps": [],
-      "timezone_restrictions": item.get("timezoneRestrictions"), "location_restrictions": item.get("locationRestrictions"),
+      "qualification_alignment": "unknown", "qualification_gaps": [], "unconfirmed_qualifications": [],
+      "location_restrictions": item.get("locationRestrictions"),
       "vacancy_id": item.get("guid") or item.get("jobId") or item.get("id"),
       "discovery_query_source": item.get("_query_source_id"),
       "relevant": role_status == "compatible" and seniority_status in {"junior", "associate", "mid_level"}}
 
 
-TECH_ALIASES = {"node.js":r"node(?:\.js|js)", "c#":r"c\s*#", ".net":r"\.net", "typescript":r"typescript", "javascript":r"javascript"}
-KNOWN_TECHS = ("Python", "Django", "PHP", "Laravel", "JavaScript", "TypeScript", "React", "Vue", "Node.js", "NestJS", "PostgreSQL", "MySQL", "Go", "Java", "Spring Boot", "Kotlin", "Jetpack Compose", "Swift", "SwiftUI", "C#", ".NET", "Rust", "DevOps")
+TECH_ALIASES = {
+    "JavaScript": (r"javascript", r"(?<![\w])js(?![\w])", r"ecmascript"),
+    "TypeScript": (r"typescript", r"(?<![\w])ts(?![\w])"),
+    "Node.js": (r"node(?:\.js|js)",), "NestJS": (r"nestjs", r"nest\.js"),
+    "React": (r"(?<!native )react(?:\.js)?(?! native)",), "React Native": (r"react native",),
+    "Next.js": (r"next(?:\.js|js)",), "PostgreSQL": (r"postgres(?:ql)?",),
+    "C#": (r"c\s*#",), ".NET MAUI": (r"\.net\s*maui", r"dotnet\s*maui"),
+    ".NET": (r"\.net(?!\s*maui)", r"dotnet(?!\s*maui)"),
+    "Go": (r"(?-i:(?<!\w)Go(?!\w))", r"(?i:golang)"),
+    "Spring Boot": (r"spring boot",), "Spring Security": (r"spring security",),
+    "GitHub Actions": (r"github actions",), "CloudWatch": (r"cloudwatch",),
+    "Jetpack Compose": (r"jetpack compose",), "SwiftUI": (r"swiftui",),
+    "Kotlin": (r"kotlin",), "Swift": (r"swift",), "Android": (r"android",), "iOS": (r"ios",),
+}
+KNOWN_TECHS = tuple(dict.fromkeys((
+    "Python", "Django", "PHP", "Laravel", "JavaScript", "TypeScript", "React", "React Native", "Vue", "Node.js", "NestJS", "Express", "Next.js", "Mantine", "PostgreSQL", "MySQL", "Prisma", "AWS", "CloudWatch", "Docker", "Git", "GitHub Actions", "Claude Code", "Go", "Java", "Spring Boot", "Spring Security", "JDBC", "Flyway", "Testcontainers", "Gin", "Expo", "Nodemailer", "Supabase", "Vercel", "WebSockets", "Gemini API", "TensorFlow", "Keras", "OpenCV", "Scikit-learn", "NumPy", "Codex", "Kotlin", "Swift", "C#", ".NET MAUI", ".NET", "Jetpack Compose", "SwiftUI", "Rust", "DevOps", "AI/ML"
+)))
+
+def canonical_technology(value):
+    key=re.sub(r"\s+"," ",(value or "").strip().lower())
+    aliases={"js":"javascript","ecmascript":"javascript","ts":"typescript","node":"node.js","nodejs":"node.js","nest.js":"nestjs","react.js":"react","postgres":"postgresql","postgresql":"postgresql","dotnet":".net",".net maui":".net maui","golang":"go","github action":"github actions"}
+    key=aliases.get(key,key)
+    return next((tech for tech in KNOWN_TECHS if tech.lower()==key), (value or "").strip())
 
 def extract_requirements(description, profile=None):
     profile = profile or load_profile(); text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", description or ""))
     evidence = []
     for tech in KNOWN_TECHS:
-        pattern = TECH_ALIASES.get(tech.lower(), re.escape(tech))
-        for m in re.finditer(r"(?i)(?<!\w)" + pattern + r"(?!\w)", text):
+        patterns = TECH_ALIASES.get(tech, (r"(?<!\w)" + re.escape(tech) + r"(?!\w)",))
+        for pattern in patterns:
+          for m in re.finditer(r"(?i)" + pattern, text):
             start=max(text.rfind(".",0,m.start()),text.rfind(";",0,m.start()),text.rfind("!",0,m.start()),text.rfind("?",0,m.start()))+1
             ends=[x for x in (text.find(".",m.end()),text.find(";",m.end()),text.find("!",m.end()),text.find("?",m.end())) if x>=0]
             end=min(ends) if ends else len(text)
             span=text[max(start,m.start()-100):min(end,m.end()+100)]; low=span.lower()
             level = "preferred" if re.search(r"preferred|nice to have|bonus|plus|ideally|optional", low) else "mandatory" if re.search(r"required|must have|requirement|proficien|expert.level|strong experience|production|minimum", low) else "contextual"
             group=None
-            if re.search(r"\bor\b|either", low):
-                group="alternative:" + ",".join(sorted({tech, *(x for x in KNOWN_TECHS if re.search(r"(?i)\b"+re.escape(x)+r"\b",low))}))
+            names="|".join(re.escape(x) for x in sorted(KNOWN_TECHS,key=len,reverse=True))
+            alt=re.search(r"(?i)\b("+names+r")\s+or\s+("+names+r")\b",low)
+            if alt:
+                members={canonical_technology(alt.group(1)),canonical_technology(alt.group(2))}
+                if tech in members: group="alternative:" + ",".join(sorted(members))
             record={"technology":tech,"level":level,"evidence":span.strip()}
             if group: record["alternative_group"]=group
             if not any(x["technology"]==tech and x["level"]==level and x.get("alternative_group")==record.get("alternative_group") for x in evidence): evidence.append(record)
@@ -423,8 +500,13 @@ def score(job, profile=None):
     excluded_role_categories=set(profile.get("excluded_role_categories", ["non_development","ai_training","native_mobile"]))
     primary_role_categories=set(profile.get("preferred_role_categories", ["backend","full_stack","general_software","web_development","ai_application"]))
     secondary_role_categories=set(profile.get("secondary_role_categories", ["frontend"]))
+    internship_allowed=category=="internship" and any("intern" in x.lower() for x in profile["employment"])
     if category in excluded_role_categories: exclusions.append(job.get("role_reason") or "role category is outside candidate preferences")
-    elif category in {"infrastructure_devops","security_engineering","specialized_machine_learning","internship"}: verification.append("role category is outside or differs from primary role preferences")
+    elif category in {"infrastructure_devops","security_engineering","specialized_machine_learning"}: verification.append("role category is outside or differs from primary role preferences")
+    elif category=="internship":
+        if any("intern" in x.lower() for x in profile["employment"]): pass
+        elif job.get("employment_type"): exclusions.append("internship employment is outside configured employment preferences")
+        else: verification.append("confirm internship employment compatibility")
     elif category=="unknown": verification.append("role category is unknown")
     if elig=="explicitly ineligible": exclusions.extend(job.get("eligibility_reasons") or ["explicit restriction conflicts with Indonesia"])
     elif elig not in {"Indonesia-based","remote and explicitly eligible from Indonesia","worldwide remote with no known conflicting restrictions"}: verification.append("geographic eligibility from Indonesia is unknown")
@@ -435,34 +517,48 @@ def score(job, profile=None):
         years=profile.get("experience_years","unknown")
         if years=="unknown": verification.append(f"verify mandatory minimum of {exp['minimum_years']} years of experience; candidate experience is unknown")
         elif isinstance(years,(int,float)) and years < exp["minimum_years"]: exclusions.append("mandatory experience requirement exceeds configured candidate experience")
-    if job.get("employment_type") and not any(x.lower() in str(job["employment_type"]).lower() for x in profile["employment"]): verification.append("employment type compatibility needs review")
-    if job.get("vacancy_status") in {"generic job search page","company career listing page"}: exclusions.append("generic discovery page, not an individual vacancy")
+    if job.get("employment_type") and not any(x.lower() in str(job["employment_type"]).lower() or str(job["employment_type"]).lower() in x.lower() for x in profile["employment"]):
+        if "intern" in str(job["employment_type"]).lower() and not any("intern" in x.lower() for x in profile["employment"]): exclusions.append("internship employment is outside configured employment preferences")
+        else: verification.append("employment type compatibility needs review")
+    if job.get("vacancy_status") not in {"individual vacancy","potential vacancy requiring verification"}:
+        exclusions.append("result is not an individual or potential vacancy")
     if not job.get("original_job_url"): exclusions.append("no original vacancy URL")
+    if job.get("vacancy_status")=="potential vacancy requiring verification":
+        verification.append("verify that this result is an active individual vacancy")
 
-    confirmed={x.lower() for x in profile.get("professional_technologies",[])}
-    personal={x.lower() for x in profile.get("personal_project_technologies",[])}
-    preferences={x.lower() for x in profile.get("preferred_technologies",[])+profile.get("additional_technologies",[])}
+    professional={canonical_technology(x).lower() for x in profile.get("professional_technologies",[])}
+    personal={canonical_technology(x).lower() for x in profile.get("personal_project_technologies",[])}
+    preferences={canonical_technology(x).lower() for x in profile.get("preferred_technologies",[])+profile.get("additional_technologies",[])}
     reqs=job.get("qualification_requirements",[]) or []
     mandatory={r["technology"].lower() for r in reqs if r["level"]=="mandatory"}
     preferred={r["technology"].lower() for r in reqs if r["level"]=="preferred"}
     contextual={r["technology"].lower() for r in reqs if r["level"]=="contextual"}
     all_known={r["technology"].lower() for r in reqs}
-    missing_mandatory=mandatory-confirmed-personal
-    alternatives={r.get("alternative_group"):set(r.get("alternative_group","").removeprefix("alternative:").split(",")) for r in reqs if r.get("level")=="mandatory" and r.get("alternative_group")}
+    contextual-=mandatory|preferred
+    confirmed=professional|personal
+    unconfirmed=(mandatory|preferred)-confirmed
+    unconfirmed_mandatory=mandatory-confirmed
+    alternatives={r.get("alternative_group"):{x.lower() for x in r.get("alternative_group","").removeprefix("alternative:").split(",")} for r in reqs if r.get("level")=="mandatory" and r.get("alternative_group")}
     for members in alternatives.values():
         members={x.lower() for x in members}
-        if members & (confirmed|personal): missing_mandatory-=members
-    if missing_mandatory:
-        gaps.extend(sorted(missing_mandatory)); verification.append("assess mandatory technologies: "+", ".join(sorted(missing_mandatory)))
+        if members & confirmed:
+            unconfirmed-=members
+            unconfirmed_mandatory-=members
+    explicit_gaps={canonical_technology(x).lower() for x in profile.get("confirmed_qualification_gaps",[])}
+    gaps=sorted(explicit_gaps & all_known)
+    if unconfirmed_mandatory: verification.append("assess unconfirmed mandatory technologies: "+", ".join(sorted(unconfirmed_mandatory)))
+    professional_matches=sorted((mandatory|preferred) & professional)
+    personal_matches=sorted((mandatory|preferred) & personal)
     matched_preferred=preferred & preferences
-    role_score=30 if category in primary_role_categories else 12 if category in secondary_role_categories else 0
+    role_score=30 if category in primary_role_categories else 12 if category in secondary_role_categories or internship_allowed else 0
     geo_score=25 if elig in {"Indonesia-based","remote and explicitly eligible from Indonesia"} else 12 if elig=="worldwide remote with no known conflicting restrictions" else 0
     senior_score=16 if seniority in {"junior","associate"} else 10 if seniority=="mid_level" else 0
     qualification_score=min(15,3*len((mandatory & confirmed)|(preferred & preferences)))
-    if mandatory and not missing_mandatory: qualification_score=min(15,3*len(mandatory))
     if matched_preferred: reasons.append("preferred technology requirements: "+", ".join(sorted(matched_preferred)))
     if mandatory: reasons.append("mandatory technologies identified: "+", ".join(sorted(mandatory)))
-    if missing_mandatory: reasons.append("candidate qualifications are unconfirmed for mandatory technologies")
+    if unconfirmed: reasons.append("mandatory qualifications remain unconfirmed")
+    if professional_matches: reasons.append("professional technology evidence: "+", ".join(professional_matches))
+    if personal_matches: reasons.append("personal-project technology evidence: "+", ".join(personal_matches))
     if contextual: reasons.append("contextual technology mentions excluded from qualification match: "+", ".join(sorted(contextual)))
     relevance=min(100,role_score+geo_score+senior_score+qualification_score+(8 if job.get("vacancy_status")=="individual vacancy" else 0))
     if role_score: reasons.append("role relevance: "+category.replace("_"," "))
@@ -477,17 +573,21 @@ def score(job, profile=None):
         category_name="Excluded"
     elif verification:
         category_name="Requires verification"
-    elif category in secondary_role_categories or seniority=="mid_level" or missing_mandatory:
-        category_name="Secondary opportunity" if category in secondary_role_categories else "Stretch opportunity"
+    elif category in secondary_role_categories or internship_allowed or seniority=="mid_level":
+        category_name="Secondary opportunity" if category in secondary_role_categories or category=="internship" else "Stretch opportunity"
     elif role_score and geo_score and senior_score:
         category_name="Recommended"
     else:
         category_name="Requires verification"
     return {"relevance_score":relevance,"role_relevance_score":role_score,"qualification_alignment_score":qualification_score,
       "geographic_eligibility_score":geo_score,"information_confidence":confidence,"recommendation_category":category_name,
-      "qualification_alignment":"confirmed" if mandatory and not missing_mandatory else "partial" if mandatory & (confirmed|personal) else "unknown",
-      "qualification_gaps":gaps,"scoring_reasons":list(dict.fromkeys(reasons)),"exclusion_reasons":list(dict.fromkeys(exclusions)),
-      "verification_requirements":list(dict.fromkeys(verification))}
+      "qualification_alignment":"confirmed professional experience" if mandatory and (mandatory<=professional or any(members & professional for members in alternatives.values())) else "confirmed personal-project experience" if mandatory and (mandatory<=personal or any(members & personal for members in alternatives.values())) else "partial confirmed experience" if mandatory & confirmed else "unknown",
+      "professional_technology_matches":[next((t for t in profile.get("professional_technologies",[]) if canonical_technology(t).lower()==x),x) for x in professional_matches],
+      "personal_project_technology_matches":[next((t for t in profile.get("personal_project_technologies",[]) if canonical_technology(t).lower()==x),x) for x in personal_matches],
+      "unconfirmed_qualifications":[next((r["technology"] for r in reqs if r["technology"].lower()==x),x) for x in sorted(unconfirmed)],"qualification_gaps":gaps,
+      "scoring_reasons":list(dict.fromkeys(reasons)),"exclusion_reasons":list(dict.fromkeys(exclusions)),
+      "verification_requirements":list(dict.fromkeys(verification)),
+      "relevant_vacancy":job.get("vacancy_status") in {"individual vacancy","potential vacancy requiring verification"} and (category in primary_role_categories|secondary_role_categories or internship_allowed) and elig!="explicitly ineligible" and seniority not in {"senior","lead","principal","management"}}
 
 
 def process(raw, discovered, sources=None, profile=None):
@@ -510,7 +610,7 @@ def process(raw, discovered, sources=None, profile=None):
                     job=normalize(source,item,discovered,smap,profile); result=score(job,profile); job.update(result); jobs.append(job)
     jobs=deduplicate(jobs)
     for job in jobs:
-        result=score(job,profile); job.update(result); job["relevant"]=result["recommendation_category"]=="Recommended"
+        result=score(job,profile); job.update(result); job["relevant"]=result["relevant_vacancy"]
     return jobs, totals
 
 
@@ -558,35 +658,54 @@ def _flatten_raw(directory):
 def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None):
     sources = sources or load_sources()
     queried_sources = queried_sources or {}
-    categories={c:[j for j in jobs if j.get("recommendation_category")==c] for c in ("Recommended","Stretch opportunity","Requires verification","Secondary opportunity","Excluded")}
-    excluded=Counter(r for j in jobs for r in j.get("exclusion_reasons",[]))
-    leads=[j for j in jobs if j["vacancy_status"] in ("generic job search page","company career listing page")]
+    opportunity_statuses={"individual vacancy","potential vacancy requiring verification"}
+    opportunities=[j for j in jobs if j.get("vacancy_status") in opportunity_statuses]
+    generic_statuses={"generic job search or category page","company career page","company profile","recruitment announcement"}
+    leads=[j for j in jobs if j.get("vacancy_status") in generic_statuses]
+    career_leads=[j for j in leads if j.get("vacancy_status") in {"generic job search or category page","company career page"}]
+    profiles=[j for j in leads if j.get("vacancy_status")=="company profile"]
+    recruitment_leads=[j for j in leads if j.get("vacancy_status")=="recruitment announcement"]
+    non_vacancies=[j for j in jobs if j.get("vacancy_status") in {"non-vacancy content","unknown"}]
+    categories={c:[j for j in opportunities if j.get("recommendation_category")==c] for c in ("Recommended","Stretch opportunity","Requires verification","Secondary opportunity","Excluded")}
+    relevant=[j for j in opportunities if j.get("relevant_vacancy")]
+    excluded=Counter(r for j in opportunities for r in j.get("exclusion_reasons",[]))
+    excluded_records=[j for j in opportunities if j.get("recommendation_category")=="Excluded"]
     dup_groups=Counter(j.get("potential_duplicate_group") for j in jobs if j.get("potential_duplicate_group"))
-    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Run summary","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Recommended: {len(categories['Recommended'])}",f"- Stretch opportunities: {len(categories['Stretch opportunity'])}",f"- Require verification: {len(categories['Requires verification'])}",f"- Secondary opportunities: {len(categories['Secondary opportunity'])}",f"- Excluded: {len(categories['Excluded'])}",f"- Potential duplicate groups: {len(dup_groups)}",f"- Generic career/search leads: {len(leads)}",f"- Requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Estimated Brave credits: {requests['brave']} (one per request; confirm billing with provider)","", "## Source coverage and performance", "", "| Source | Registered | Enabled | Queried | Results from URL | Relevant vacancies |", "|---|---:|---:|---:|---:|---:|"]
+    historical_brave=sum(v for k,v in queried_sources.items() if k!="himalayas")
+    historical_himalayas=queried_sources.get("himalayas",0)
+    lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Discovery metrics","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}",f"- Unique records: {len(jobs)}",f"- Individual vacancies: {sum(j.get('vacancy_status')=='individual vacancy' for j in jobs)}",f"- Potential vacancies: {sum(j.get('vacancy_status')=='potential vacancy requiring verification' for j in jobs)}",f"- Relevant vacancies: {len(relevant)}",f"- Recommended opportunities: {len(categories['Recommended'])}",f"- Stretch opportunities: {len(categories['Stretch opportunity'])}",f"- Relevant opportunities requiring verification: {sum(j.get('relevant_vacancy') and j.get('recommendation_category')=='Requires verification' for j in jobs)}",f"- Secondary opportunities: {len(categories['Secondary opportunity'])}",f"- Generic career leads: {len(career_leads)}",f"- Company profiles: {len(profiles)}",f"- Recruitment announcements: {len(recruitment_leads)}",f"- Non-vacancy results: {len(non_vacancies)}",f"- Excluded vacancies: {len(excluded_records)}",f"- Potential duplicate groups: {len(dup_groups)}",f"- Requests made this run: Brave {requests['brave']}, Himalayas {requests['himalayas']}",f"- Historical query batches represented in inputs: Brave {historical_brave}, Himalayas {historical_himalayas}",f"- Collection errors this run: {len(errors)}",f"- Estimated Brave credits this run: {requests['brave']} (one per request)","", "## Source performance", "", "Query-target batches are historical input provenance; result-domain counts use the returned URL host.","", "| Source / query target | Historical query batches | Unique result-domain records | Relevant vacancies |", "|---|---:|---:|---:|"]
     result_counts=Counter(src for j in jobs for src in j.get("source_ids",j.get("source",[])))
-    relevant_counts=Counter(src for j in jobs if j.get("relevant") and j.get("vacancy_status")=="individual vacancy" for src in j.get("source_ids",j.get("source",[])))
+    relevant_counts=Counter(src for j in relevant for src in j.get("source_ids",j.get("source",[])))
     registered_ids=set()
     for s in sources:
         sid=s["id"]; registered_ids.add(sid)
-        lines.append(f"| {s['name']} (`{sid}`) | yes | {'yes' if s['enabled'] else 'no'} | {queried_sources.get(sid,0)} | {result_counts.get(sid,0)} | {relevant_counts.get(sid,0)} |")
+        lines.append(f"| {s['name']} (`{sid}`; {'enabled' if s['enabled'] else 'disabled'}) | {queried_sources.get(sid,0)} | {result_counts.get(sid,0)} | {relevant_counts.get(sid,0)} |")
     for sid in sorted(set(result_counts)-registered_ids):
-        lines.append(f"| `{sid}` | no | no | {queried_sources.get(sid,0)} | {result_counts[sid]} | {relevant_counts.get(sid,0)} |")
+        lines.append(f"| Result domain `{sid}` | — | {result_counts[sid]} | {relevant_counts.get(sid,0)} |")
     if queried_sources.get("general"):
-        lines.append(f"| General role searches | no | enabled by allocation | {queried_sources['general']} | — | — |")
+        lines.append(f"| General role query target | {queried_sources['general']} | — | — |")
     if plan: lines.extend(["", "Planned Brave queries:", *[f"- `{p['query']}`" for p in plan]])
+    def location_summary(j):
+        loc=j.get("location")
+        if isinstance(loc,str) and loc.count(",")>=4:
+            parts=[x.strip() for x in loc.split(",") if x.strip()]
+            return f"{', '.join(parts[:4])} + {len(parts)-4} more countries"
+        return loc or "Unknown"
     def concise(j):
         title=f"{j.get('title') or 'Unknown title'} — {j.get('company') or 'Unknown company'}"
         mandatory=sorted({r['technology'] for r in j.get('qualification_requirements',[]) if r['level']=='mandatory'})
-        return [f"### {title}","",f"- Location / arrangement: {j.get('location') or 'Unknown'} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment: {j.get('employment_type') or 'Unknown'}; seniority: {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Relevant preferences: {', '.join(sorted({r['technology'] for r in j.get('qualification_requirements',[]) if r['technology'].lower() in {x.lower() for x in load_profile()['preferred_technologies']}})) or 'Unknown'}",f"- Mandatory requirements: {', '.join(mandatory) or 'None identified'}",f"- Qualification gaps: {', '.join(j.get('qualification_gaps',[])) or 'Unconfirmed / none identified'}",f"- Posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; information completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; [original]({j.get('original_job_url') or '#'}) | [application]({j.get('application_url') or '#'})",f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:4]) or 'No confirmed reason'}",""]
-    for heading, category in (("Primary recommendations","Recommended"),("Stretch opportunities","Stretch opportunity"),("Opportunities requiring verification","Requires verification"),("Secondary opportunities","Secondary opportunity")):
+        app=f"[application]({j['application_url']})" if j.get("application_url") else "application URL unavailable"
+        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; [original]({j.get('original_job_url') or 'URL unavailable'}) | {app}",f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",""]
+    for heading, category in (("Primary recommendations","Recommended"),("Stretch opportunities","Stretch opportunity"),("Relevant vacancies requiring verification","Requires verification"),("Secondary opportunities","Secondary opportunity")):
         lines.extend(["",f"## {heading}",""])
-        selected=sorted(categories[category],key=lambda x:(-x.get('relevance_score',0),-(x.get('information_confidence') or 0)))
+        selected=sorted((j for j in categories[category] if j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),-(x.get('information_confidence') or 0)))
         lines.extend(sum((concise(j) for j in selected),[]) if selected else ["- None"])
-    verify_lines=[f"- {j.get('title') or 'Unknown'} | {', '.join(j.get('source',[]))} | {j.get('original_job_url') or 'no URL'}: {'; '.join(j.get('exclusion_reasons',[]))}" for j in categories['Excluded']] or ["- None"]
     exclusion_lines=[f"- {reason}: {count}" for reason,count in excluded.most_common()] or ["- None"]
-    lead_lines=[f"- {j.get('title') or 'Unknown'} | {j.get('vacancy_status')} | {j.get('original_job_url')}" for j in leads] or ["- None"]
+    lead_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('vacancy_status')} | {j.get('original_job_url') or 'URL unavailable'}" for j in career_leads+profiles] or ["- None"]
+    recruitment_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('original_job_url') or 'URL unavailable'}" for j in recruitment_leads] or ["- None"]
+    non_vac_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('source_ids',[])} | {j.get('original_job_url') or 'URL unavailable'}" for j in non_vacancies] or ["- None"]
     error_lines=[f"- {error}" for error in errors] or ["- None"]
-    lines.extend(["", "## Exclusions and exclusion reasons","",*exclusion_lines,"", "## Potential duplicate groups","",f"- {len(dup_groups)} possible duplicate groups retained for review.","", "## Generic career-page leads","",*lead_lines,"", "## Collection errors","",*error_lines,"", "## Known limitations","", "- Brave snippets may omit job requirements and can be insufficient to classify vacancies.", "- Himalayas pubDate is an update timestamp, not a posting date; unknown experience and qualifications remain unconfirmed.", "- Rule-based requirement parsing is conservative and may miss paraphrases or distinguish alternatives imperfectly.", "- Numerical scores are deterministic relevance indicators, not hiring probability or a CV match percentage.", "- Candidate sources are registry entries only; no direct integrations or restricted-site scraping are performed.", "- No automatic pagination, retries, or live requests are used during replay.", ""])
+    lines.extend(["", "## Company and career leads","",*lead_lines,"", "## Recruitment announcements","",*recruitment_lines,"", "## Exclusion summary","",*exclusion_lines,"", "## Non-vacancy results","",*non_vac_lines,"", "## Collection errors","",*error_lines,"", "## Known limitations","", "- Brave snippets can omit employer, location, vacancy status, and requirements; ambiguous records remain potential or unknown.", "- Candidate experience categories are reported separately and are not aggregated into a single years figure.", "- Requirement parsing is deterministic and may miss paraphrases; unconfirmed qualifications are not asserted as gaps.", "- Himalayas pubDate is an update timestamp, not a posting date. Scores are relevance indicators, not hiring probabilities.", "- Candidate sources are registry entries only; no direct integrations, scraping, pagination, or retries are used.", ""])
     return "\n".join(lines)
 
 
@@ -614,6 +733,7 @@ def main(argv=None):
         if args.plan:
             print(f"Sources config: {args.config.resolve()}")
             print(f"Candidate profile: {args.profile.resolve()}")
+            if args.profile.resolve()==DEFAULT_PROFILE.resolve() and LOCAL_PROFILE.exists(): print(f"Private candidate override: {LOCAL_PROFILE.resolve()}")
             if args.source == "himalayas":
                 for q in ("Software Engineer", "Backend Developer", "Full Stack Developer"):
                     print(f"himalayas [q={q}; country=Indonesia; seniority=Entry-level,Junior,Mid-level; employment_type=Full Time,Contractor]")

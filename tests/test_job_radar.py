@@ -86,9 +86,9 @@ def test_plan_rotates_is_bounded_and_supports_explicit_source():
 
 def test_vacancy_classification_and_leads():
     assert jr.classify_vacancy('kalibrr', 'https://kalibrr.id/c/acme/jobs/123/backend-developer', 'Backend Developer', source_map={s['id']:s for s in jr.load_sources()}) == 'individual vacancy'
-    assert jr.classify_vacancy('brave', 'https://example.com/jobs/search', 'Software Engineer') == 'generic job search page'
-    assert jr.classify_vacancy('brave', 'https://example.com/careers', 'Careers') == 'company career listing page'
-    assert jr.classify_vacancy('brave', 'https://example.com/blog/hiring', 'Hiring developers') == 'recruitment-related content'
+    assert jr.classify_vacancy('brave', 'https://example.com/jobs/search', 'Software Engineer') == 'generic job search or category page'
+    assert jr.classify_vacancy('brave', 'https://example.com/careers', 'Careers') == 'company career page'
+    assert jr.classify_vacancy('brave', 'https://example.com/blog/hiring', 'Hiring developers') == 'non-vacancy content'
 
 
 def test_geography_and_seniority_classification():
@@ -139,7 +139,7 @@ def test_offline_replay_reprocesses_without_network(tmp_path, monkeypatch):
 def test_report_has_actionable_sections():
     jobs, totals = jr.process({'brave': [], 'himalayas': []}, 'now')
     text = jr.report(jobs, totals, [], {'brave':0,'himalayas':0}, 0.1, 'offline replay')
-    for section in ('Source coverage','Primary recommendations','Opportunities requiring verification','Exclusions','Generic career-page leads','Known limitations'):
+    for section in ('Source performance','Primary recommendations','Relevant vacancies requiring verification','Exclusion summary','Company and career leads','Non-vacancy results','Known limitations'):
         assert section in text
 
 
@@ -162,7 +162,9 @@ def test_requirements_are_separated_from_context_and_unknown_candidate_skills():
     assert requirements['Kotlin']=='mandatory' and requirements['Jetpack Compose']=='mandatory'
     assert requirements['TypeScript']=='contextual'
     assert jr.score(job)['recommendation_category']=='Excluded'
-    assert jr.score(job)['qualification_alignment']=='unknown'
+    empty=jr.load_profile();empty['professional_technologies']=[];empty['personal_project_technologies']=[]
+    unknown_job=jr.normalize('himalayas',{'title':'Android Engineer','companyName':'Acme','guid':'https://himalayas.app/jobs/android2','locationRestrictions':[],'description':'Required production Kotlin.'},'now',profile=empty)
+    assert jr.score(unknown_job,empty)['qualification_alignment']=='unknown'
 
 
 def test_ai_training_seniority_and_requirement_evidence_gate_recommendations():
@@ -188,7 +190,7 @@ def test_alternative_technology_and_experience_unknown_are_reported():
     profile['professional_technologies']=['Python']
     qualified=jr.normalize('himalayas',{'title':'Junior Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/alt',
       'locationRestrictions':['Indonesia'],'seniority':['Junior'],'description':'Java or Python is required.'},'now',profile=profile)
-    assert jr.score(qualified,profile)['qualification_alignment']=='confirmed'
+    assert jr.score(qualified,profile)['qualification_alignment']=='confirmed professional experience'
 
 
 def test_distinct_role_types_do_not_enter_primary_recommendations():
@@ -196,6 +198,87 @@ def test_distinct_role_types_do_not_enter_primary_recommendations():
         job=jr.normalize('brave',{'title':title,'url':'https://example.com/job/1','description':'evaluate model answers'},'now')
         assert job['role_category']==expected
         assert jr.score(job)['recommendation_category']=='Excluded'
+
+
+def test_candidate_evidence_and_technology_aliases_are_separate():
+    profile=jr.load_profile()
+    profile['professional_technologies']=['Node.js','React']
+    profile['personal_project_technologies']=['Spring Boot']
+    profile['confirmed_qualification_gaps']=[]
+    job=jr.normalize('himalayas',{'title':'Junior Software Engineer','companyName':'Acme','guid':'https://himalayas.app/jobs/evidence',
+      'locationRestrictions':['Indonesia'],'seniority':['Junior'],
+      'description':'NodeJS and React Native required. Spring Boot preferred. Expert Rust is a bonus.'},'now',profile=profile)
+    result=jr.score(job,profile)
+    assert 'Node.js' in result['professional_technology_matches']
+    assert 'React' not in result['professional_technology_matches']  # React Native is a distinct framework
+    assert 'Spring Boot' in result['personal_project_technology_matches']
+    assert 'Rust' in result['unconfirmed_qualifications']
+    assert result['qualification_gaps']==[]
+    assert jr.canonical_technology('JS')=='JavaScript'
+    assert jr.canonical_technology('Postgres')=='PostgreSQL'
+    assert jr.canonical_technology('NestJS')=='NestJS'
+    assert jr.canonical_technology('.NET MAUI')=='.NET MAUI'
+
+
+def test_vacancy_nonvacancy_and_lead_classifications():
+    examples=(
+      ('brave','https://id.indeed.com/cmp/acme/salaries/Developer','Developer','non-vacancy content'),
+      ('brave','https://www.apple.com/id/newsroom/2025/08/developer-academy/','Apple Developer Academy opens','non-vacancy content'),
+      ('brave','https://wellfound.com/','Wellfound | Startup Careers','company profile'),
+      ('linkedin_jobs','https://www.linkedin.com/company/acme/','Acme','company profile'),
+      ('glints','https://glints.com/id/site/explore/tuas','Search Jobs','generic job search or category page'),
+      ('brave','https://tasikhost.com/info/teknologi/best-hosting','Top Hosting Providers','non-vacancy content'),
+      ('brave','https://globalnation.inquirer.net/news/123','Indonesia policy news','non-vacancy content'),
+      ('brave','https://www.instagram.com/reel/abc/','Indonesian phrases','non-vacancy content'),
+      ('brave','https://www.tiktok.com/discover/entertainment','Entertainment clips','non-vacancy content'),
+      ('brave','https://example.com/careers','Careers','company career page'),
+    )
+    for source,url,title,expected in examples:
+        assert jr.classify_vacancy(source,url,title)==expected
+    assert jr.classify_vacancy('brave','https://www.linkedin.com/posts/acme_hiring-123','We are hiring Backend Developer')=='potential vacancy requiring verification'
+
+
+def test_ai_application_backend_scope_and_unrelated_vacancy_roles():
+    assert jr.classify_role('AI Engineer (LLM Applications)')[0]=='ai_application'
+    assert jr.classify_role('Software Engineer',description='Uses Django, PostgreSQL, APIs, and cloud services.')[0]=='general_software'
+    unrelated=jr.normalize('brave',{'title':'Assistant Driver Logistik (Kenek)','url':'https://karirhub.kemnaker.go.id/lowongan-dalam-negeri/lowongan/assistant-driver-kenek'},'now')
+    assert unrelated['vacancy_status']=='potential vacancy requiring verification'
+    assert unrelated['role_category']=='non_development'
+    assert jr.score(unrelated)['recommendation_category']=='Excluded'
+
+
+def test_performance_report_distinguishes_relevance_and_replay_batches():
+    raw={'brave':[{'query':'Backend Developer Indonesia','query_source_id':None,'response':{'web':{'results':[
+      {'title':'Backend Developer','url':'https://example.com/job/backend-123','description':'Hiring Backend Developer. Python required.'},
+      {'title':'Hosting guide','url':'https://example.com/blog/hosting','description':'Hosting provider article'}]}}}],
+      'himalayas':[{'query':'Software Engineer','response':{'jobs':[{'title':'Junior Backend Developer','companyName':'Acme','guid':'https://himalayas.app/jobs/acme/junior-backend','locationRestrictions':['Indonesia'],'seniority':['Junior'],'description':'Django APIs.'}]}}]}
+    jobs,totals=jr.process(raw,'now')
+    historical={'general':1,'himalayas':1}
+    report=jr.report(jobs,totals,[],{'brave':0,'himalayas':0},0.1,'offline replay',queried_sources=historical)
+    for text in ('Raw results: Brave 2, Himalayas 1','Individual vacancies: 1','Potential vacancies: 1',
+                 'Requests made this run: Brave 0, Himalayas 0','Historical query batches represented in inputs: Brave 1, Himalayas 1',
+                 'Non-vacancy results: 1','Relevant vacancies: 2'):
+        assert text in report
+
+
+def test_five_named_regression_vacancies_remain_available_for_assessment():
+    examples=[
+      ('Spotter Labs','Remote Backend Django Engineer','backend'),
+      ('Spotter Labs','Remote FullStack Engineer – React + Django','full_stack'),
+      ('BJAK','Full Stack Engineer','full_stack'),
+      ('RemotePeople','Full Stack Engineer (China)','full_stack'),
+      ('Wansom AI','AI Engineer (LLM Applications)','ai_application'),
+    ]
+    raw={'brave':[],'himalayas':[{'response':{'jobs':[
+      {'title':title,'companyName':company,'guid':f'https://himalayas.app/jobs/{i}','locationRestrictions':['Indonesia'],
+       'seniority':['Mid-level'],'description':'Build and maintain applications using Python, Django, React, and APIs.'}
+      for i,(company,title,_) in enumerate(examples)]}}]}
+    jobs,_=jr.process(raw,'now')
+    for company,title,category in examples:
+        job=next(j for j in jobs if j['company']==company and j['title']==title)
+        assert job['role_category']==category
+        assert job['relevant_vacancy'] is True
+        assert job['recommendation_category']!='Excluded'
 
 
 def test_himalayas_uses_minimal_v1_parameters():
@@ -286,5 +369,5 @@ def test_source_coverage_report_separates_registry_query_and_actual_results():
     raw={'brave':[{'query':'Backend Developer Indonesia','query_source_id':None,'response':{'web':{'results':[{'title':'Junior Backend Developer','url':'https://www.linkedin.com/jobs/view/backend-1234567890'}]}}}], 'himalayas':[]}
     jobs,totals=jr.process(raw,'now')
     text=jr.report(jobs,totals,[],{'brave':1,'himalayas':0},0.1,'offline replay',sources=jr.load_sources(),queried_sources={'general':1})
-    assert 'LinkedIn Jobs (`linkedin_jobs`) | yes | yes | 0 | 1 |' in text
-    assert 'General role searches | no | enabled by allocation | 1' in text
+    assert 'LinkedIn Jobs (`linkedin_jobs`; enabled) | 0 | 1 |' in text
+    assert 'General role query target | 1' in text
