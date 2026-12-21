@@ -98,7 +98,7 @@ Location checks combine structured country/timezone restrictions and vacancy des
 
 Every record has a recommendation category: Recommended, Stretch opportunity, Requires verification, Secondary opportunity, or Excluded. Confirmed incompatibilities gate recommendations before scoring. Role relevance, qualification alignment, geography, and information completeness are separate fields in `jobs.json`; scoring reasons, qualification evidence, gaps, and exclusions are also machine-readable. No minimum recommendation count is imposed. Scores are deterministic relevance indicators, not hiring probabilities or CV match percentages. No LLM is used.
 
-URL normalization removes known tracking parameters but retains job-identifying query parameters. Exact URLs and vacancy IDs are merged; cross-platform records are merged only when normalized company/title/location align and descriptions are strongly similar. Similar records without sufficient evidence remain separate and receive a potential-duplicate group. Alternative URLs and source provenance are retained. No cross-run database is used.
+URL normalization removes known tracking parameters but retains job-identifying query parameters. Within a discovery run, exact URLs and vacancy IDs are merged; cross-platform records are merged only when normalized company/title/location align and descriptions are strongly similar. Similar records without sufficient evidence remain separate and receive a potential-duplicate group. Alternative URLs and source provenance are retained. Cross-run identity and history are handled by the opt-in SQLite persistence described below.
 
 ## Offline replay evaluation
 
@@ -154,3 +154,37 @@ Enabled discovery consists of Brave web search over prioritized Indonesian job p
 - Search result quality and source index coverage are external. No minimum number of recommendations is forced.
 - Greenhouse and Lever omit some location restrictions and dates. Ashby aggregation is blocked by its published integration guidance.
 - Costs and request counts are estimates; inspect provider usage dashboards.
+
+## MVP v1 local vacancy history
+
+The accepted discovery POC supports bounded Brave Search, Himalayas, opt-in Greenhouse/Lever board requests, and opt-in read-only Gmail alerts through GWS. It normalizes, deduplicates, classifies, scores, and reports locally. Known limits include incomplete snippets and alert fields, finite deterministic language/location parsing, opaque Gmail tracking links that cannot be safely decoded, and no way to replay MIME extraction from the sanitized v4.1 live artifact. Ashby network aggregation remains disabled by provider guidance. These limits are preserved; MVP v1 adds local history only.
+
+SQLite persistence uses the Python standard library. The schema is version 1 and lives in `job_radar_db.py`, separate from source collectors and scoring. The default file is `<repository>/data/job-radar.sqlite3` (resolved from the module path rather than the shell's current directory). Storage is opt-in. Commands without `--persist`, including replay, do not create or update the database. `--db-path` overrides the location. Database-only commands do not run discovery.
+
+```sh
+job-radar --db-init
+job-radar --db-status
+job-radar --history --history-limit 10
+job-radar --gmail-only --persist
+job-radar --ats-only --persist
+```
+
+Each persisted run is first recorded as running, then its vacancy/source/observation changes and final run metrics commit in one transaction. An unfinished run is displayed as interrupted; partial collection errors persist successful observations and mark the run partial. A failed persistence transaction is rolled back, the run is marked failed when possible, generated JSON/Markdown remain available, and the command returns nonzero.
+
+Identity matching prefers an exact external ID scoped to the source platform, ATS provider, and board; then an exact sanitized canonical vacancy URL; then an exact fingerprint requiring title, employer, location, a description of at least 80 characters, and compatible source context. The fallback is intentionally strict: opaque-link records without enough stable evidence may remain separate across runs. This can retain duplicates, but avoids merging unrelated vacancies because their titles or employers look alike. Conflicting strong identities are retained separately and reported.
+
+Content hashes include vacancy facts such as title, validated employer/location, canonical URL, posting date, description, salary, employment type, arrangement, seniority, department, and team. Discovery timestamps, run IDs, source/provenance changes, scores, candidate evidence, and eligibility/classification logic are excluded. Missing values never erase known values. Conflicting employer, location, or canonical URL values preserve the prior value and produce a conflict; other nonempty content fields can update. A shorter replacement description is ignored. Missing vacancies are never marked closed.
+
+The database stores sanitized vacancy facts, source identities, per-run observations/disposition, request metrics, and collection errors. It does not store raw Gmail MIME, email receipt metadata, candidate preference snapshots, matched candidate evidence, or credentials. Tracking parameters and unrecognized URL query parameters are removed before storage; only known vacancy ID query keys are retained. Local database files and SQLite sidecars/backups are ignored by Git. Keep backups local and protected, and make them while Job Radar is stopped. Do not place the database in a cloud-synced folder.
+
+Historical replay is nonpersistent by default. To test persistence, specify an isolated non-production path:
+
+```sh
+job-radar --replay output/v4.1-live-5-review --persist \
+  --db-path /tmp/job-radar-mvp-validation/history.sqlite3 \
+  --output-dir /tmp/job-radar-mvp-validation/replay-a
+job-radar --db-status --db-path /tmp/job-radar-mvp-validation/history.sqlite3
+job-radar --history --db-path /tmp/job-radar-mvp-validation/history.sqlite3
+```
+
+Replay is labeled as replay in run history; its execution timestamps describe the replay run and are not represented as original live discovery timestamps. No existing output directory is automatically imported. No cloud service, paid service, added runtime dependency, scheduler, or application tracking is involved.

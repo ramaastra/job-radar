@@ -1,6 +1,6 @@
 # Project rules
 
-- Keep the project a small Python CLI; do not add services, databases, or automated applications.
+- Keep the project a small Python CLI; local single-user SQLite persistence is now approved. Do not add database servers, services, or automated applications.
 - Use Python 3.12+, HTTPX, python-dotenv, and pytest; mock external APIs in tests.
 - Never commit secrets, personal data, or generated output. Do not log credentials.
 - Preserve missing and uncertain data; never present search indexing or update dates as posting dates.
@@ -40,3 +40,15 @@
 - Keep occupational role classification separate from employment gates. Explicit development internships can be development roles and still be excluded by the configured employment preferences. Preserve ambiguity for mixed AI/data titles and unverified language proficiency.
 - Before a meaningful checkpoint, run aggregate-only parsing of available private email samples, sanitized artifact replay, fixture replay, v3.1 replay, and combined offline replay. Do not expose private sample values in command output or commit generated output.
 - Replaying `gmail.json` reprocesses sanitized extracted records only. It cannot reproduce MIME extraction, card counts, rejected elements, or message counts unless Gmail API fixtures with MIME bodies are provided.
+
+## MVP v1 local persistence
+
+- Keep persistence in `job_radar_db.py` using standard-library sqlite3. The default `<repository>/data/job-radar.sqlite3` is opt-in through `--persist`; ordinary discovery/replay must not create or modify it.
+- Database-only commands (`--db-init`, `--db-status`, `--history`) must exit before loading or invoking collectors. Replay persistence requires an explicit isolated `--db-path` and must reject the resolved default production database.
+- Keep schema version changes explicit and non-destructive. Foreign keys must be enabled on every connection. Do not delete/recreate a database or silently migrate an unknown schema.
+- Store sanitized vacancy facts, source identities, observations, run metrics, and disposition only. Never persist raw MIME, candidate preference snapshots, credentials, or personalized URL parameters. Keep SQLite files, WAL/shared-memory/journal files, and backups ignored.
+- Match cross-run records by scoped stable ID, then safe canonical vacancy URL, then exact title/employer/location/description fingerprint within compatible source context. Do not merge on title similarity alone; retain ambiguous records and report identity conflicts.
+- Exclude scoring, candidate evidence, role/eligibility classification changes, runtime metadata, and output paths from vacancy content hashes. Preserve earlier reliable employer/location/URL fields when later observations are missing or contradictory; report conflicts.
+- Insert run history as `running` before collection. Finalize only after the vacancy/source/observation transaction commits. Failed writes must roll back and preserve generated JSON/Markdown; unfinished runs remain visibly interrupted.
+- Back up only the local database, while Job Radar is stopped, using a local protected destination. Do not sync database files to cloud or commit them.
+- All persistence acceptance tests and replay runs must use temporary or explicitly isolated database paths. Do not populate the default database or run collectors during offline validation.

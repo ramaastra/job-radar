@@ -848,7 +848,7 @@ def _flatten_raw(directory, fixtures=None, gmail_fixtures=None):
     return result
 
 
-def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None, ats_meta=None, gmail_meta=None):
+def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=None, queried_sources=None, ats_meta=None, gmail_meta=None, persistence=None):
     sources = sources or load_sources()
     queried_sources = queried_sources or {}
     opportunity_statuses={"individual vacancy","potential vacancy requiring verification"}
@@ -870,6 +870,27 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
     verify_relevant=sum(j.get("relevant_vacancy") for j in categories["Requires verification"])
     verify_other=len(categories["Requires verification"])-verify_relevant
     lines=["# Job Radar report","",f"Mode: {mode}",f"Execution time: {elapsed:.2f} seconds","", "## Discovery metrics","",f"- Raw results: Brave {totals['brave']}, Himalayas {totals['himalayas']}, Gmail {totals.get('gmail',0)}",f"- Unique records: {len(jobs)}",f"- Individual vacancies: {sum(j.get('vacancy_status')=='individual vacancy' for j in jobs)}",f"- Potential vacancies: {sum(j.get('vacancy_status')=='potential vacancy requiring verification' for j in jobs)}",f"- Relevant vacancies: {len(relevant)}",f"- Recommended opportunities: {len(categories['Recommended'])}",f"- Stretch opportunities: {len(categories['Stretch opportunity'])}",f"- Relevant opportunities requiring verification: {verify_relevant}",f"- Non-relevant vacancies requiring verification: {verify_other}",f"- Secondary opportunities: {len(categories['Secondary opportunity'])}",f"- Excluded vacancies: {len(excluded_records)}",f"- Vacancy dispositions accounted for: {disposition_total} / {len(opportunities)}",f"- Generic career leads: {len(career_leads)}",f"- Company profiles: {len(profiles)}",f"- Recruitment announcements: {len(recruitment_leads)}",f"- Non-vacancy results: {len(non_vacancies)}",f"- Potential duplicate groups: {len(dup_groups)}",f"- Requests made this run: Brave {requests['brave']}, Himalayas {requests['himalayas']}, Gmail {requests.get('gmail',0)}",f"- Historical query batches represented in inputs: Brave {historical_brave}, Himalayas {historical_himalayas}",f"- Collection errors this run: {len(errors)}",f"- Estimated Brave credits this run: {requests['brave']} (one per request)","", "## Source performance", "", "Query-target batches are historical input provenance; result-domain counts use the returned URL host. Enabled status in this table refers to the Brave/Himalayas source registry; direct ATS board status is reported separately.","", "| Source / query target | Historical query batches | Unique result-domain records | Relevant vacancies |", "|---|---:|---:|---:|"]
+    if persistence:
+        lines.extend([
+            "", "## SQLite persistence", "",
+            f"- Database: `{persistence.get('database_path', 'unknown')}`",
+            f"- Run ID: {persistence.get('run_id', 'unknown')}",
+            f"- Persistence status: {persistence.get('status', 'unknown')}",
+            f"- Unique records persisted this run: {persistence.get('records_observed', 0)}",
+            f"- Non-vacancy records skipped: {persistence.get('records_skipped_non_vacancy', 0)}",
+            f"- Newly discovered vacancies: {persistence.get('new', 0)}",
+            f"- Meaningfully updated vacancies: {persistence.get('updated', 0)}",
+            f"- Previously seen unchanged vacancies: {persistence.get('unchanged', 0)}",
+            f"- Identity conflicts / ambiguous duplicates: {persistence.get('identity_conflicts', 0)}",
+            f"- Cumulative consolidated vacancies: {persistence.get('total_vacancies', 'not available')}",
+            f"- Per-run reconciliation: {persistence.get('new', 0)} + {persistence.get('updated', 0)} + {persistence.get('unchanged', 0)} = {persistence.get('records_observed', 0)}",
+        ])
+        conflict_reasons = Counter(item.get("reason", "identity conflict") for item in persistence.get("conflicts", []))
+        if conflict_reasons:
+            reasons = "; ".join(f"{reason} ({count})" for reason, count in sorted(conflict_reasons.items()))
+            lines.append(f"- Identity conflict reasons: {reasons}")
+        if persistence.get("error"):
+            lines.append(f"- Persistence error: {persistence['error']}")
     result_counts=Counter(src for j in jobs for src in j.get("source_ids",j.get("source",[])))
     relevant_counts=Counter(src for j in relevant for src in j.get("source_ids",j.get("source",[])))
     registered_ids=set()
@@ -911,14 +932,15 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
         app=f"[application]({j['application_url']})" if j.get("application_url") else "application URL unavailable"
         hint=f"- Manual search hint: {j.get('manual_search_hint')}" if j.get("discovery_channel")=="gmail" and not j.get("original_job_url") and j.get("manual_search_hint") else None
         original=f"[original]({j['original_job_url']})" if j.get("original_job_url") else "original vacancy URL unavailable"
-        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; {original} | {app}",*([hint] if hint else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",*([f"- Verification considerations: {'; '.join(j.get('verification_requirements',[]))}"] if j.get('verification_requirements') else []),""]
+        db_status=f"- Discovery history: {j['discovery_status']} (vacancy ID {j['persistent_vacancy_id']})" if j.get("discovery_status") and j.get("persistent_vacancy_id") else None
+        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; {original} | {app}",*([hint] if hint else []),*([db_status] if db_status else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",*([f"- Verification considerations: {'; '.join(j.get('verification_requirements',[]))}"] if j.get('verification_requirements') else []),""]
     for heading, category in (("Primary recommendations","Recommended"),("Stretch opportunities","Stretch opportunity"),("Relevant vacancies requiring verification","Requires verification"),("Secondary opportunities","Secondary opportunity")):
         lines.extend(["",f"## {heading}",""])
         selected=sorted((j for j in categories[category] if j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),-(x.get('information_confidence') or 0)))
         lines.extend(sum((concise(j) for j in selected),[]) if selected else ["- None"])
     other_verification=sorted((j for j in categories["Requires verification"] if not j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),x.get('title') or ""))
     lines.extend(["", "## Other vacancies requiring verification", ""])
-    lines.extend([f"- {j.get('title') or 'Unknown title'} — {j.get('company') or 'Unknown company'} ({j.get('recommendation_reason') or '; '.join(j.get('verification_requirements',[])[:2]) or 'manual review'})" for j in other_verification] or ["- None"])
+    lines.extend([f"- {j.get('title') or 'Unknown title'} — {j.get('company') or 'Unknown company'} ({j.get('recommendation_reason') or '; '.join(j.get('verification_requirements',[])[:2]) or 'manual review'})" + (f" — {j.get('discovery_status')} (vacancy ID {j.get('persistent_vacancy_id')})" if j.get("discovery_status") and j.get("persistent_vacancy_id") else "") for j in other_verification] or ["- None"])
     exclusion_lines=[f"- {reason}: {count}" for reason,count in excluded.most_common()] or ["- None"]
     lead_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('vacancy_status')} | {j.get('original_job_url') or 'URL unavailable'}" for j in career_leads+profiles] or ["- None"]
     recruitment_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('original_job_url') or 'URL unavailable'}" for j in recruitment_leads] or ["- None"]
@@ -936,6 +958,35 @@ def write_outputs(output_dir, raw, jobs, text):
         (out/f"{provider}.json").write_text(json.dumps(raw.get("ats",{}).get(provider,[]),indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     (out/"gmail.json").write_text(json.dumps(raw.get("gmail",[]),indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     (out/"report.md").write_text(text,encoding="utf-8")
+
+
+def _print_database_status(value):
+    print(f"Database: {value['path']}")
+    print(f"Schema version: {value['schema_version']}")
+    print(f"Consolidated vacancies: {value['vacancies']}")
+    print(f"Source identities: {value['vacancy_sources']}")
+    print(f"Observations: {value['observations']}")
+    print(f"Discovery runs: {value['discovery_runs']}")
+    for status in ("succeeded", "partial", "failed", "interrupted"):
+        print(f"Runs {status}: {value['run_status_counts'].get(status,0)}")
+    recent=value["most_recent_run"]
+    successful=value["most_recent_successful_run"]
+    print("Most recent run: " + (f"#{recent['id']} {recent['mode']} {recent['status']} ({recent['started_at']})" if recent else "none"))
+    print("Most recent successful run: " + (f"#{successful['id']} {successful['mode']} ({successful['started_at']})" if successful else "none"))
+    print("Current dispositions: " + (", ".join(f"{key} {count}" for key,count in sorted(value["current_dispositions"].items())) or "none"))
+
+
+def _print_history(rows):
+    if not rows:
+        print("No discovery history.")
+        return
+    for row in rows:
+        metrics=row["metrics"]
+        requests=metrics.get("requests",{})
+        request_text=", ".join(f"{key} {count}" for key,count in sorted(requests.items())) or "none"
+        duration=metrics.get("duration_seconds")
+        elapsed=f"; duration {duration:.2f}s" if isinstance(duration,(int,float)) else ""
+        print(f"#{row['id']} | {row['started_at']} | {row['mode']} | {row['status']} | observed {metrics.get('records_observed',0)}; new {metrics.get('new',0)}; updated {metrics.get('updated',0)}; unchanged {metrics.get('unchanged',0)}{elapsed} | requests: {request_text} | collection errors: {len(row['errors'])}")
 
 
 def main(argv=None):
@@ -965,8 +1016,45 @@ def main(argv=None):
     parser.add_argument("--gmail-lookback-days",type=int,default=7)
     parser.add_argument("--gmail-label",default="Job Radar")
     parser.add_argument("--gws-executable",help="GWS executable path (default: PATH or GWS_EXECUTABLE)")
+    parser.add_argument("--persist",action="store_true",help="Persist this discovery run and vacancy observations to local SQLite")
+    parser.add_argument("--db-init",action="store_true",help="Initialize or validate the local SQLite schema without discovery")
+    parser.add_argument("--db-status",action="store_true",help="Show local SQLite database statistics without discovery")
+    parser.add_argument("--history",action="store_true",help="Show recent persisted discovery runs")
+    parser.add_argument("--history-limit",type=int,default=10,help="Maximum discovery history rows to display (1..1000)")
+    parser.add_argument("--db-path",type=Path,help="SQLite database path (default: <repository>/data/job-radar.sqlite3)")
     args=parser.parse_args(argv)
+    run_id=None
+    persistence_db_path=None
     try:
+        db_command=sum(bool(x) for x in (args.db_init,args.db_status,args.history))
+        discovery_flags=(args.dry_run,args.plan,args.plan_ats,args.plan_gmail,args.list_companies,args.ats,args.ats_only,args.gmail,args.gmail_only,args.replay is not None,args.gmail_fixtures is not None,args.ats_fixtures is not None)
+        if db_command>1: raise ValueError("Choose only one database-only command: --db-init, --db-status, or --history")
+        if args.db_path and not (db_command or args.persist): raise ValueError("--db-path requires --persist, --db-init, --db-status, or --history")
+        if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
+        if db_command:
+            if args.persist or any(discovery_flags): raise ValueError("Database-only commands cannot be combined with discovery or --persist options")
+            import job_radar_db as db
+            path=args.db_path or db.DEFAULT_DB_PATH
+            if args.db_init:
+                resolved=db.initialize(path)
+                print(f"Database initialized or validated: {resolved} (schema {db.SCHEMA_VERSION})")
+            elif args.db_status:
+                _print_database_status(db.status(path))
+            else:
+                db.schema_version(path)
+                print(f"Database: {Path(path).expanduser().resolve()}")
+                _print_history(db.history(path,args.history_limit))
+            return 0
+        if args.persist and (args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies):
+            raise ValueError("--persist cannot be combined with planning, listing, or dry-run commands")
+        if args.replay and args.persist:
+            import job_radar_db as db
+            if args.db_path is None: raise ValueError("Replay persistence requires an explicit isolated --db-path")
+            persistence_db_path=Path(args.db_path).expanduser().resolve()
+            if persistence_db_path==db.DEFAULT_DB_PATH.resolve(): raise ValueError("Replay persistence cannot target the default production database")
+        elif args.persist:
+            import job_radar_db as db
+            persistence_db_path=(args.db_path or db.DEFAULT_DB_PATH).expanduser().resolve()
         sources=load_sources(args.config);profile=load_profile(args.profile)
         from job_radar_ats import load_companies, plan_ats
         companies=load_companies(ROOT/"config"/"companies.toml")
@@ -1001,8 +1089,12 @@ def main(argv=None):
             from job_radar_ats import ASHBY_AGGREGATION_RESTRICTION
             raise ValueError(ASHBY_AGGREGATION_RESTRICTION)
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat();gmail_meta=None
+        mode="offline replay" if args.replay else "dry run" if args.dry_run else "live"
         # Every collection branch reports the same optional-source shape, even when a source is skipped.
         ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":ats_plan,"statuses":{}}
+        if args.persist:
+            import job_radar_db as db
+            run_id=db.begin_run(persistence_db_path,mode=mode,started_at=discovered,output_directory=args.output_dir)
         if args.replay:
             raw=_flatten_raw(args.replay,args.ats_fixtures,args.gmail_fixtures);raw["companies"]={c["id"]:c for c in companies};errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"
             if raw.get("gmail") or args.gmail_fixtures:
@@ -1015,7 +1107,7 @@ def main(argv=None):
             queried["himalayas"]+=len(raw["himalayas"])
             ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":[],"statuses":{}}
         else:
-            load_dotenv();mode="dry run" if args.dry_run else "live"; api_key=os.getenv("BRAVE_API_KEY")
+            load_dotenv();api_key=os.getenv("BRAVE_API_KEY")
             with httpx.Client(timeout=15.0,follow_redirects=False) as client:
                 if args.gmail_only and not args.dry_run:
                     raw={"brave":[],"himalayas":[],"ats":{"greenhouse":[],"lever":[],"ashby":[]},"companies":{c["id"]:c for c in companies}}
@@ -1050,12 +1142,62 @@ def main(argv=None):
             gmail_meta["relevant_verification_unresolved"]=sum(bool(j.get("relevant_vacancy")) and j.get("recommendation_category")=="Requires verification" and not j.get("original_job_url") for j in gmail_jobs)
         if args.replay:
             ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":[],"statuses":{}}
-        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta,gmail_meta)
+        persistence=None
+        text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta,gmail_meta,persistence)
         write_outputs(args.output_dir,raw,jobs,text)
+        if args.persist:
+            import job_radar_db as db
+            try:
+                result=db.persist_run(persistence_db_path,run_id,jobs,completed_at=datetime.now(timezone.utc).isoformat(),mode=mode,
+                                      metrics={"requests":{key:requests.get(key,0) for key in ("brave","himalayas","ats","gmail")},"request_budgets":{"brave":args.max_brave_requests,"ats":args.max_ats_requests,"gmail":gmail_meta.get("request_budget") if gmail_meta else 0},"duration_seconds":round(time.monotonic()-start,2),"raw_counts":totals,"source_metrics":{"ats":{"enabled":bool(ats_meta.get("enabled")),"statuses":ats_meta.get("statuses",{})},
+                                      "gmail":{key:gmail_meta.get(key) for key in ("request_budget","api_invocations","messages_listed","messages_retrieved","messages_parsed","unsupported","parsing_failures")} if gmail_meta else {}}},
+                                      errors=errors,output_directory=args.output_dir)
+            except db.DatabaseError as exc:
+                failed_metrics={"requests":{key:requests.get(key,0) for key in ("brave","himalayas","ats","gmail")},"raw_counts":totals}
+                try: db.finish_failed_run(persistence_db_path,run_id,completed_at=datetime.now(timezone.utc).isoformat(),error=str(exc),metrics=failed_metrics,errors=errors)
+                except db.DatabaseError: pass
+                errors.append(f"Persistence: {exc}")
+                persistence={"database_path":str(persistence_db_path),"run_id":run_id,"status":"failed","error":str(exc)}
+                text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta,gmail_meta,persistence)
+                write_outputs(args.output_dir,raw,jobs,text)
+                print(f"Persistence failed: {exc}")
+                return 1
+            persistence=result
+            for outcome in result["outcomes"]:
+                if outcome.get("duplicate"): continue
+                index=outcome["index"]
+                if 0<=index<len(jobs):
+                    jobs[index]["persistent_vacancy_id"]=outcome["vacancy_id"]
+                    jobs[index]["discovery_status"]=outcome["change_type"]
+            text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta,gmail_meta,persistence)
+            write_outputs(args.output_dir,raw,jobs,text)
         print(f"Processed {len(jobs)} unique results; requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}, ATS {requests.get('ats',0)}, Gmail {requests.get('gmail',0)}; errors: {len(errors)}. See {args.output_dir/'report.md'}")
         return 1 if errors else 0
+    except KeyboardInterrupt:
+        if run_id is not None and persistence_db_path is not None:
+            import job_radar_db as db
+            try: db.finish_failed_run(persistence_db_path,run_id,completed_at=datetime.now(timezone.utc).isoformat(),error="interrupted by user",status="interrupted")
+            except db.DatabaseError: pass
+        print("Interrupted; any persisted run remains marked interrupted or running.")
+        return 130
     except (ValueError, OSError, json.JSONDecodeError) as exc:
+        if run_id is not None and persistence_db_path is not None:
+            import job_radar_db as db
+            try: db.finish_failed_run(persistence_db_path,run_id,completed_at=datetime.now(timezone.utc).isoformat(),error=str(exc),metrics={"requests":{key:requests.get(key,0) for key in ("brave","himalayas","ats","gmail")}} if "requests" in locals() else {},errors=errors if "errors" in locals() else [])
+            except db.DatabaseError: pass
         parser.error(str(exc))
+    except Exception as exc:
+        import job_radar_db as db
+        if run_id is not None and persistence_db_path is not None and not isinstance(exc,db.DatabaseError):
+            try: db.finish_failed_run(persistence_db_path,run_id,completed_at=datetime.now(timezone.utc).isoformat(),error=f"Unhandled discovery failure ({type(exc).__name__})",metrics={"requests":{key:requests.get(key,0) for key in ("brave","himalayas","ats","gmail")}} if "requests" in locals() else {},errors=errors if "errors" in locals() else [])
+            except db.DatabaseError: pass
+        if isinstance(exc,db.DatabaseError):
+            if run_id is not None and persistence_db_path is not None:
+                try: db.finish_failed_run(persistence_db_path,run_id,completed_at=datetime.now(timezone.utc).isoformat(),error=str(exc))
+                except db.DatabaseError: pass
+            print(f"Persistence error: {exc}")
+            return 1
+        raise
 
 
 if __name__ == "__main__": raise SystemExit(main())
