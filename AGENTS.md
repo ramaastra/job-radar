@@ -65,3 +65,15 @@
 - Keep vacancy identity matching conservative. A repeated message/card is the same source observation; a different email/source is a separate observation. Do not merge different emails on title similarity alone. Identical sanitized replay records may use replay-scoped identity to avoid duplicate replay accumulation without proving live-source identity.
 - The existing SQLite schema remains version 1 if changes fit existing `vacancy_sources` identity columns. Any future schema changes require a non-destructive migration and preservation of existing IDs, observations, and provenance.
 - No paid service, dependency, billing, API tier, credit, LLM, hosting, or cloud database may be introduced without explicit approval. Offline acceptance must not access the production database.
+
+## MVP v2 local application tracking
+
+- SQLite schema is version 2. `--db-init` is the only command that creates a missing database or migrates schema v1 to v2; read-only and tracking commands must not silently create or migrate. Migration is transactional, non-destructive, and preserves all existing discovery identities, IDs, observations, and run history.
+- Keep automated vacancy classification, personal review (`unreviewed`, `interested`, `shortlisted`, `skipped`, `archived`), and application progress (preparing through terminal outcomes) independent. Discovery never overwrites review events, application state, notes, dates, references, or history.
+- Manual vacancy entry and all review/application/list/detail/follow-up commands are local-only. Route them before discovery collectors and reject incompatible `--live`, replay, fixture, and persistence combinations. `--apply` records locally and must never submit externally.
+- Review and application histories are append-only. Application state and matching history events must change in one transaction. Do not infer application progress, closure, rejection, submission date, or follow-up from discovery or elapsed time.
+- Terminal application states are accepted, rejected, and withdrawn. Require explicit `--reopen` or `--correct-status` for a terminal transition. Prevent duplicate active applications; require `--reapply` to create another attempt after a terminal application.
+- Use the candidate timezone for current local dates and follow-up comparisons. Store unknown submission dates as NULL; setting a status to applied now may record today's configured local date. Document references are strings only and must never be opened, fetched, uploaded, or checked online.
+- Manual vacancy identity remains conservative: reuse exact verified canonical URLs or an existing strong identity; never merge title-only matches. Preserve provenance and application relationships during metadata corrections.
+- Keep database files, sidecars, backups, private notes, document references, and generated outputs ignored by Git. Tests use synthetic data and temporary/ignored databases only; never populate the production database during validation.
+- Keep the no-additional-cost policy. Do not add a service, dependency, external integration, scheduler, or automated application action.

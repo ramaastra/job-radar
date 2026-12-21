@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = ROOT / "data" / "job-radar.sqlite3"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BUSY_TIMEOUT_MS = 5000
 
 
@@ -76,7 +76,51 @@ CREATE TABLE observations (
 CREATE INDEX observations_run_idx ON observations(run_id);
 CREATE INDEX observations_vacancy_idx ON observations(vacancy_id, observed_at DESC);
 """
-MIGRATIONS = {1: SCHEMA}
+APPLICATION_SCHEMA = """
+CREATE TABLE vacancy_reviews (
+    id INTEGER PRIMARY KEY,
+    vacancy_id INTEGER NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+    review_status TEXT CHECK(review_status IS NULL OR review_status IN ('unreviewed','interested','shortlisted','skipped','archived')),
+    note TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX vacancy_reviews_vacancy_idx ON vacancy_reviews(vacancy_id, id DESC);
+CREATE INDEX vacancy_reviews_status_idx ON vacancy_reviews(review_status, id DESC);
+CREATE TRIGGER vacancy_reviews_no_update BEFORE UPDATE ON vacancy_reviews BEGIN SELECT RAISE(ABORT,'vacancy review history is append-only'); END;
+CREATE TRIGGER vacancy_reviews_no_delete BEFORE DELETE ON vacancy_reviews BEGIN SELECT RAISE(ABORT,'vacancy review history is append-only'); END;
+CREATE TABLE applications (
+    id INTEGER PRIMARY KEY,
+    vacancy_id INTEGER NOT NULL REFERENCES vacancies(id) ON DELETE RESTRICT,
+    status TEXT NOT NULL CHECK(status IN ('preparing','applied','screening','assessment','interview','offer','accepted','rejected','withdrawn')),
+    channel TEXT,
+    application_url TEXT,
+    submitted_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    status_changed_at TEXT NOT NULL,
+    next_follow_up_at TEXT,
+    cv_reference TEXT,
+    cover_letter_reference TEXT
+);
+CREATE INDEX applications_vacancy_idx ON applications(vacancy_id, id DESC);
+CREATE INDEX applications_status_idx ON applications(status, updated_at DESC, id DESC);
+CREATE INDEX applications_follow_up_idx ON applications(next_follow_up_at, status);
+CREATE TABLE application_events (
+    id INTEGER PRIMARY KEY,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    previous_status TEXT,
+    new_status TEXT,
+    note TEXT,
+    event_at TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX application_events_application_idx ON application_events(application_id, id DESC);
+CREATE INDEX application_events_type_idx ON application_events(event_type, event_at DESC);
+CREATE TRIGGER application_events_no_update BEFORE UPDATE ON application_events BEGIN SELECT RAISE(ABORT,'application event history is append-only'); END;
+CREATE TRIGGER application_events_no_delete BEFORE DELETE ON application_events BEGIN SELECT RAISE(ABORT,'application event history is append-only'); END;
+"""
+MIGRATIONS = {1: SCHEMA, 2: APPLICATION_SCHEMA}
 
 CONTENT_FIELDS = (
     "title", "company", "location", "canonical_url", "posting_date", "description",
@@ -253,7 +297,7 @@ def schema_version(path=DEFAULT_DB_PATH):
 
 
 def begin_run(path, *, mode, started_at, output_directory):
-    initialize(path)
+    schema_version(path)
     connection = connect(path)
     try:
         cursor = connection.execute(
@@ -539,10 +583,15 @@ def status(path=DEFAULT_DB_PATH):
         dispositions = {}
         for row in connection.execute("SELECT disposition,COUNT(*) AS n FROM observations WHERE id IN (SELECT MAX(id) FROM observations GROUP BY vacancy_id)"):
             dispositions[row["disposition"] or "Unknown"] = row["n"]
+        reviews={row["review_status"]:row["n"] for row in connection.execute("SELECT COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,COUNT(*) AS n FROM vacancies v GROUP BY review_status")}
+        applications={row["status"]:row["n"] for row in connection.execute("SELECT status,COUNT(*) AS n FROM applications GROUP BY status")}
+        application_events=connection.execute("SELECT COUNT(*) FROM application_events").fetchone()[0]
+        followups=connection.execute("SELECT COUNT(*) FROM applications WHERE next_follow_up_at IS NOT NULL AND status NOT IN ('accepted','rejected','withdrawn')").fetchone()[0]
         return {"path": str(Path(path).expanduser().resolve()), "schema_version": version, **counts,
                 "run_status_counts": statuses, "most_recent_run": _run_summary(recent_row) if recent_row else None,
                 "most_recent_successful_run": _run_summary(successful) if successful else None,
-                "current_dispositions": dispositions}
+                "current_dispositions": dispositions,"review_status_counts":reviews,"application_status_counts":applications,
+                "application_events":application_events,"actionable_followups":followups}
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc).lower() or "busy" in str(exc).lower():
             raise DatabaseError("SQLite database is busy; close the other Job Radar process and retry") from exc
@@ -564,3 +613,354 @@ def history(path=DEFAULT_DB_PATH, limit=10):
         raise DatabaseError(f"Cannot read SQLite history ({type(exc).__name__})") from exc
     finally:
         connection.close()
+
+
+REVIEW_STATUSES = {"unreviewed", "interested", "shortlisted", "skipped", "archived"}
+APPLICATION_STATUSES = {"preparing", "applied", "screening", "assessment", "interview", "offer", "accepted", "rejected", "withdrawn"}
+TERMINAL_APPLICATION_STATUSES = {"accepted", "rejected", "withdrawn"}
+
+
+def _require_status(value, choices, label):
+    if value not in choices:
+        raise DatabaseError(f"Invalid {label}: {value}")
+    return value
+
+
+def _local_date(value, label):
+    if value is None:
+        return None
+    from datetime import date
+    try:
+        parsed = date.fromisoformat(str(value))
+    except (TypeError, ValueError) as exc:
+        raise DatabaseError(f"{label} must be an ISO date (YYYY-MM-DD)") from exc
+    if parsed.isoformat() != str(value):
+        raise DatabaseError(f"{label} must be an ISO date (YYYY-MM-DD)")
+    return parsed.isoformat()
+
+
+def _bounded_text(value, label, maximum=4000, *, empty_none=True):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise DatabaseError(f"{label} must be text")
+    value=value.strip()
+    if len(value)>maximum or any(ord(ch)<32 and ch not in "\n\t\r" for ch in value):
+        raise DatabaseError(f"{label} is too long or contains control characters")
+    return value or (None if empty_none else "")
+
+
+def _document_reference(value, label):
+    value=_bounded_text(value,label,1000)
+    if value is None: return None
+    if re.match(r"(?i)^https?://",value):
+        normalized=canonicalize_url(value)
+        if normalized is None: raise DatabaseError(f"{label} must be a safe HTTP(S) URL or local path")
+        return normalized
+    if re.match(r"(?i)^[a-z][a-z0-9+.-]*:",value) and not re.match(r"^[A-Za-z]:[\\/]",value):
+        raise DatabaseError(f"{label} has an unsupported URL scheme")
+    return value
+
+
+def _review_status(connection, vacancy_id):
+    row=connection.execute("SELECT review_status FROM vacancy_reviews WHERE vacancy_id=? AND review_status IS NOT NULL ORDER BY id DESC LIMIT 1",(vacancy_id,)).fetchone()
+    return row["review_status"] if row else "unreviewed"
+
+
+def _event(connection, application_id, event_type, *, previous=None, new=None, note=None, metadata=None, event_at=None):
+    connection.execute("INSERT INTO application_events(application_id,event_type,previous_status,new_status,note,event_at,metadata_json) VALUES(?,?,?,?,?,?,?)",
+                       (application_id,event_type,previous,new,note,event_at or utc_now(),_json(metadata or {})))
+
+
+def _record_and_add_source(connection, vacancy_id, record, source, now):
+    connection.execute("INSERT OR IGNORE INTO vacancy_sources(vacancy_id,source,identity_namespace,external_id,source_url,first_seen_at,last_seen_at) VALUES(?,?,'source',?,?,?,?)",
+                       (vacancy_id,source,source,record.get("canonical_url"),now,now))
+    connection.execute("UPDATE vacancy_sources SET last_seen_at=?,source_url=COALESCE(?,source_url) WHERE vacancy_id=? AND source=? AND identity_namespace='source' AND external_id=?",
+                       (now,record.get("canonical_url"),vacancy_id,source,source))
+
+
+def add_manual_vacancy(path, *, title, employer=None, location=None, url=None, source="manual", description=None, note=None):
+    schema_version(path)
+    title=_bounded_text(title,"Title",180,empty_none=False)
+    if not title:
+        raise DatabaseError("Vacancy title is required")
+    source_slug=re.sub(r"[^a-z0-9._-]+","-",str(source or "manual").strip().casefold()).strip("-._") or "manual"
+    source_id=f"manual:{source_slug[:60]}"
+    employer=_bounded_text(employer,"Employer",160)
+    location=_bounded_text(location,"Location",160)
+    description=_bounded_text(description,"Description",10000)
+    if url is not None and canonicalize_url(url) is None:
+        raise DatabaseError("Vacancy URL must be a safe HTTP(S) URL without credentials")
+    canonical=canonicalize_url(url)
+    note=_bounded_text(note,"Review note",4000)
+    now=utc_now()
+    incoming={"title":title,"company":employer,"location":location,"description":description,"canonical_url":canonical,"source_ids":[source_id]}
+    incoming={k:v for k,v in incoming.items() if v not in (None,"")}
+    identities=_all_identities({"source_ids":[source_id]},incoming,mode="manual")
+    connection=connect(path,create=False)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        matches=_identity_matches(connection,identities)
+        ids={vid for (_,namespace,_),vid in matches.items() if namespace!="source"}
+        conflict= len(ids)>1
+        vacancy_id=None if conflict else next(iter(ids),None)
+        created=vacancy_id is None
+        if created:
+            digest=content_hash(incoming)
+            cursor=connection.execute("INSERT INTO vacancies(title,employer,location,canonical_url,first_seen_at,last_seen_at,last_changed_at,current_content_hash,current_record_json) VALUES(?,?,?,?,?,?,?,?,?)",
+                                      (title,employer,location,canonical,now,now,now,digest,_json(incoming)))
+            vacancy_id=cursor.lastrowid
+        else:
+            row=connection.execute("SELECT * FROM vacancies WHERE id=?",(vacancy_id,)).fetchone()
+            old=json.loads(row["current_record_json"])
+            if old.get("title") and incoming.get("title") and old["title"]!=incoming["title"]:
+                incoming.pop("title",None)
+                conflict=True
+            merged,field_conflicts=_merge_record(old,incoming)
+            digest=content_hash(merged)
+            changed=digest!=row["current_content_hash"]
+            connection.execute("UPDATE vacancies SET title=?,employer=?,location=?,canonical_url=?,last_changed_at=?,current_content_hash=?,current_record_json=? WHERE id=?",
+                               (merged["title"],merged.get("company"),merged.get("location"),merged.get("canonical_url"),now if changed else row["last_changed_at"],digest,_json(merged),vacancy_id))
+            if field_conflicts:
+                conflict=True
+        _record_and_add_source(connection,vacancy_id,incoming,source_id,now)
+        if note:
+            connection.execute("INSERT INTO vacancy_reviews(vacancy_id,review_status,note,created_at) VALUES(?,NULL,?,?)",(vacancy_id,note,now))
+        connection.commit()
+        return {"vacancy_id":vacancy_id,"created":created,"possible_identity_conflict":conflict}
+    except sqlite3.Error as exc:
+        connection.rollback()
+        raise DatabaseError(f"Could not save manual vacancy ({type(exc).__name__})") from exc
+    finally:
+        connection.close()
+
+
+def edit_vacancy(path, vacancy_id, *, title=None, employer=None, location=None, url=None, description=None, source=None):
+    schema_version(path)
+    updates={}
+    if title is not None:
+        updates["title"]=_bounded_text(title,"Title",180,empty_none=False)
+        if not updates["title"]: raise DatabaseError("Vacancy title cannot be empty")
+    if employer is not None: updates["company"]=_bounded_text(employer,"Employer",160)
+    if location is not None: updates["location"]=_bounded_text(location,"Location",160)
+    if description is not None: updates["description"]=_bounded_text(description,"Description",10000)
+    if url is not None:
+        if url and canonicalize_url(url) is None: raise DatabaseError("Vacancy URL must be a safe HTTP(S) URL without credentials")
+        updates["canonical_url"]=canonicalize_url(url)
+    if not updates and source is None:
+        raise DatabaseError("Provide at least one vacancy field to edit")
+    now=utc_now(); connection=connect(path,create=False)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row=connection.execute("SELECT * FROM vacancies WHERE id=?",(vacancy_id,)).fetchone()
+        if not row: raise DatabaseError(f"Vacancy {vacancy_id} does not exist")
+        record=json.loads(row["current_record_json"])
+        for key,value in updates.items():
+            if value is None: record.pop(key,None)
+            else: record[key]=value
+        digest=content_hash(record)
+        connection.execute("UPDATE vacancies SET title=?,employer=?,location=?,canonical_url=?,last_changed_at=?,current_content_hash=?,current_record_json=? WHERE id=?",
+                           (record.get("title",row["title"]),record.get("company"),record.get("location"),record.get("canonical_url"),now if digest!=row["current_content_hash"] else row["last_changed_at"],digest,_json(record),vacancy_id))
+        if source is not None:
+            source_slug=re.sub(r"[^a-z0-9._-]+","-",str(source).strip().casefold()).strip("-._") or "manual"
+            _record_and_add_source(connection,vacancy_id,record,f"manual:{source_slug[:60]}",now)
+        connection.commit()
+        return get_vacancy(path,vacancy_id)
+    except sqlite3.Error as exc:
+        connection.rollback()
+        raise DatabaseError(f"Could not update vacancy ({type(exc).__name__})") from exc
+    finally:
+        connection.close()
+
+
+def add_review_event(path, vacancy_id, *, review_status=None, note=None):
+    schema_version(path)
+    if review_status is not None: _require_status(review_status,REVIEW_STATUSES,"review status")
+    note=_bounded_text(note,"Review note",4000)
+    if review_status is None and note is None: raise DatabaseError("A review status or note is required")
+    now=utc_now(); connection=connect(path,create=False)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.execute("SELECT 1 FROM vacancies WHERE id=?",(vacancy_id,)).fetchone(): raise DatabaseError(f"Vacancy {vacancy_id} does not exist")
+        connection.execute("INSERT INTO vacancy_reviews(vacancy_id,review_status,note,created_at) VALUES(?,?,?,?)",(vacancy_id,review_status,note,now))
+        connection.commit()
+        return _review_status(connection,vacancy_id)
+    except sqlite3.Error as exc:
+        connection.rollback(); raise DatabaseError(f"Could not save vacancy review ({type(exc).__name__})") from exc
+    finally: connection.close()
+
+
+def _vacancy_summary(row, review_status=None):
+    return {"id":row["id"],"title":row["title"],"employer":row["employer"],"location":row["location"],"canonical_url":row["canonical_url"],"first_seen_at":row["first_seen_at"],"last_seen_at":row["last_seen_at"],"review_status":review_status or "unreviewed","disposition":row["disposition"],"sources":row["sources"],"application_count":row["application_count"]}
+
+
+def list_vacancies(path=DEFAULT_DB_PATH, *, review_status=None, classification=None, search=None, source=None, application_filter=None, limit=50):
+    schema_version(path)
+    if review_status is not None: _require_status(review_status,REVIEW_STATUSES,"review status")
+    if not 1<=int(limit)<=1000: raise DatabaseError("Vacancy limit must be 1..1000")
+    if application_filter not in (None,"yes","no"): raise DatabaseError("Application filter must be yes or no")
+    sql="""SELECT v.*,COALESCE((SELECT o.disposition FROM observations o WHERE o.vacancy_id=v.id ORDER BY o.id DESC LIMIT 1),'Unknown') AS disposition,
+      COALESCE((SELECT group_concat(DISTINCT vs.source) FROM vacancy_sources vs WHERE vs.vacancy_id=v.id),'unknown') AS sources,
+      (SELECT COUNT(*) FROM applications a WHERE a.vacancy_id=v.id) AS application_count
+      FROM vacancies v WHERE 1=1"""
+    args=[]
+    if review_status is not None:
+        sql+=" AND COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed')=?";args.append(review_status)
+    if classification is not None: sql+=" AND COALESCE((SELECT o.disposition FROM observations o WHERE o.vacancy_id=v.id ORDER BY o.id DESC LIMIT 1),'Unknown')=?";args.append(classification)
+    if search:
+        sql+=" AND (v.title LIKE ? OR COALESCE(v.employer,'') LIKE ?)";args.extend((f"%{search}%",f"%{search}%"))
+    if source:
+        sql+=" AND EXISTS(SELECT 1 FROM vacancy_sources vs WHERE vs.vacancy_id=v.id AND vs.source LIKE ?)";args.append(f"%{source}%")
+    if application_filter=="yes": sql+=" AND EXISTS(SELECT 1 FROM applications a WHERE a.vacancy_id=v.id)"
+    if application_filter=="no": sql+=" AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.vacancy_id=v.id)"
+    sql+=" ORDER BY v.last_seen_at DESC,v.id DESC LIMIT ?";args.append(int(limit))
+    connection=connect(path,create=False)
+    try:
+        rows=connection.execute(sql,args).fetchall()
+        return [_vacancy_summary(row,_review_status(connection,row["id"])) for row in rows]
+    finally: connection.close()
+
+
+def get_vacancy(path, vacancy_id):
+    schema_version(path)
+    connection=connect(path,create=False)
+    try:
+        row=connection.execute("""SELECT v.*,COALESCE((SELECT o.disposition FROM observations o WHERE o.vacancy_id=v.id ORDER BY o.id DESC LIMIT 1),'Unknown') AS disposition,
+        COALESCE((SELECT group_concat(DISTINCT source) FROM vacancy_sources WHERE vacancy_id=v.id),'unknown') AS sources FROM vacancies v WHERE id=?""",(vacancy_id,)).fetchone()
+        if not row: raise DatabaseError(f"Vacancy {vacancy_id} does not exist")
+        result=dict(row);result["record"]=json.loads(result.pop("current_record_json"));result["review_status"]=_review_status(connection,vacancy_id)
+        result["review_history"]=[dict(item) for item in connection.execute("SELECT id,review_status,note,created_at FROM vacancy_reviews WHERE vacancy_id=? ORDER BY id",(vacancy_id,))]
+        result["applications"]=[dict(item) for item in connection.execute("SELECT id,status,channel,application_url,submitted_at,created_at,updated_at,status_changed_at,next_follow_up_at,cv_reference,cover_letter_reference FROM applications WHERE vacancy_id=? ORDER BY id DESC",(vacancy_id,))]
+        return result
+    finally: connection.close()
+
+
+def create_application(path, vacancy_id, *, status="preparing", channel=None, application_url=None, submitted_at=None, cv_reference=None, cover_letter_reference=None, follow_up_date=None, timezone_name="Asia/Makassar", reapply=False):
+    schema_version(path);_require_status(status,APPLICATION_STATUSES,"application status")
+    submitted_at=_local_date(submitted_at,"Submission date");follow_up_date=_local_date(follow_up_date,"Follow-up date")
+    channel=_bounded_text(channel,"Application channel",120)
+    for label,value in (("Application URL",application_url),):
+        if value is not None and value and canonicalize_url(value) is None: raise DatabaseError(f"{label} must be a safe HTTP(S) URL without credentials")
+    application_url=canonicalize_url(application_url)
+    cv_reference=_document_reference(cv_reference,"CV reference");cover_letter_reference=_document_reference(cover_letter_reference,"Cover-letter reference")
+    if status=="applied" and submitted_at is None:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        try: submitted_at=datetime.now(ZoneInfo(timezone_name)).date().isoformat()
+        except Exception as exc: raise DatabaseError("Candidate timezone is invalid") from exc
+    now=utc_now();connection=connect(path,create=False)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.execute("SELECT 1 FROM vacancies WHERE id=?",(vacancy_id,)).fetchone(): raise DatabaseError(f"Vacancy {vacancy_id} does not exist")
+        existing=connection.execute("SELECT id,status FROM applications WHERE vacancy_id=? ORDER BY id DESC",(vacancy_id,)).fetchall()
+        active=next((item for item in existing if item["status"] not in TERMINAL_APPLICATION_STATUSES),None)
+        if active: connection.rollback();return {"created":False,"id":active["id"],"status":active["status"]}
+        if existing and not reapply:
+            item=existing[0];connection.rollback();return {"created":False,"id":item["id"],"status":item["status"],"reapply_required":True}
+        cursor=connection.execute("INSERT INTO applications(vacancy_id,status,channel,application_url,submitted_at,created_at,updated_at,status_changed_at,next_follow_up_at,cv_reference,cover_letter_reference) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                  (vacancy_id,status,channel,application_url,submitted_at,now,now,now,follow_up_date,cv_reference,cover_letter_reference))
+        app_id=cursor.lastrowid
+        _event(connection,app_id,"created",new=status,metadata={"channel":channel,"application_url":application_url,"submitted_at":submitted_at,"next_follow_up_at":follow_up_date,"cv_reference":cv_reference,"cover_letter_reference":cover_letter_reference},event_at=now)
+        if submitted_at is not None: _event(connection,app_id,"submission_recorded",new=status,metadata={"submitted_at":submitted_at},event_at=now)
+        connection.commit();return {"created":True,"id":app_id,"status":status}
+    except sqlite3.Error as exc:
+        connection.rollback();raise DatabaseError(f"Could not create application ({type(exc).__name__})") from exc
+    finally: connection.close()
+
+
+def update_application(path, application_id, *, status=None, note=None, channel=None, application_url=None, submitted_at=None, cv_reference=None, cover_letter_reference=None, follow_up_date=None, clear_follow_up=False, reopen=False, correct_status=False, timezone_name="Asia/Makassar"):
+    schema_version(path)
+    if status is not None: _require_status(status,APPLICATION_STATUSES,"application status")
+    note=_bounded_text(note,"Application note",4000)
+    updates={}
+    if channel is not None: updates["channel"]=_bounded_text(channel,"Application channel",120)
+    if application_url is not None:
+        if application_url and canonicalize_url(application_url) is None: raise DatabaseError("Application URL must be a safe HTTP(S) URL without credentials")
+        updates["application_url"]=canonicalize_url(application_url)
+    if submitted_at is not None: updates["submitted_at"]=_local_date(submitted_at,"Submission date")
+    if cv_reference is not None: updates["cv_reference"]=_document_reference(cv_reference,"CV reference")
+    if cover_letter_reference is not None: updates["cover_letter_reference"]=_document_reference(cover_letter_reference,"Cover-letter reference")
+    if clear_follow_up and follow_up_date is not None: raise DatabaseError("Choose a follow-up date or clear it")
+    if clear_follow_up: updates["next_follow_up_at"]=None
+    elif follow_up_date is not None: updates["next_follow_up_at"]=_local_date(follow_up_date,"Follow-up date")
+    if status is None and not updates and note is None: raise DatabaseError("Provide an application status, metadata change, or note")
+    now=utc_now();connection=connect(path,create=False)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row=connection.execute("SELECT * FROM applications WHERE id=?",(application_id,)).fetchone()
+        if not row: raise DatabaseError(f"Application {application_id} does not exist")
+        previous=row["status"]; status_changed=status is not None and status!=previous
+        if status_changed and previous in TERMINAL_APPLICATION_STATUSES:
+            if status in TERMINAL_APPLICATION_STATUSES and not correct_status: raise DatabaseError("Changing a terminal application status requires --correct-status")
+            if status not in TERMINAL_APPLICATION_STATUSES and not (reopen or correct_status): raise DatabaseError("Reopening a terminal application requires --reopen or --correct-status")
+        if status_changed:
+            event_type="status_corrected" if correct_status else "status_reopened" if previous in TERMINAL_APPLICATION_STATUSES else "status_changed"
+            _event(connection,application_id,event_type,previous=previous,new=status,event_at=now)
+            updates["status"]=status;updates["status_changed_at"]=now
+        if status=="applied" and not row["submitted_at"] and "submitted_at" not in updates:
+            from zoneinfo import ZoneInfo
+            from datetime import datetime
+            try: updates["submitted_at"]=datetime.now(ZoneInfo(timezone_name)).date().isoformat()
+            except Exception as exc: raise DatabaseError("Candidate timezone is invalid") from exc
+        changed={key:value for key,value in updates.items() if row[key]!=value}
+        if changed:
+            assignments=", ".join(f"{key}=?" for key in changed)
+            connection.execute(f"UPDATE applications SET {assignments},updated_at=? WHERE id=?",(*changed.values(),now,application_id))
+            event_type="submission_recorded" if "submitted_at" in changed else "follow_up_cleared" if changed=={"next_follow_up_at":None} else "follow_up_set" if set(changed)=={"next_follow_up_at"} else "document_reference_changed" if set(changed)&{"cv_reference","cover_letter_reference"} else "metadata_changed"
+            _event(connection,application_id,event_type,metadata=changed,event_at=now)
+        if note is not None: _event(connection,application_id,"note",note=note,event_at=now)
+        connection.commit()
+        return get_application(path,application_id)
+    except sqlite3.Error as exc:
+        connection.rollback();raise DatabaseError(f"Could not update application ({type(exc).__name__})") from exc
+    finally: connection.close()
+
+
+def get_application(path, application_id):
+    schema_version(path);connection=connect(path,create=False)
+    try:
+        row=connection.execute("SELECT a.*,v.title,v.employer,v.location,v.canonical_url FROM applications a JOIN vacancies v ON v.id=a.vacancy_id WHERE a.id=?",(application_id,)).fetchone()
+        if not row: raise DatabaseError(f"Application {application_id} does not exist")
+        result=dict(row);result["events"]=[dict(item) for item in connection.execute("SELECT * FROM application_events WHERE application_id=? ORDER BY id",(application_id,))]
+        return result
+    finally: connection.close()
+
+
+def list_applications(path=DEFAULT_DB_PATH, *, status=None, active=False, limit=50):
+    schema_version(path)
+    if status is not None: _require_status(status,APPLICATION_STATUSES,"application status")
+    if not 1<=int(limit)<=1000: raise DatabaseError("Application limit must be 1..1000")
+    sql="SELECT a.*,v.title,v.employer,v.location,v.canonical_url FROM applications a JOIN vacancies v ON v.id=a.vacancy_id WHERE 1=1";args=[]
+    if status is not None: sql+=" AND a.status=?";args.append(status)
+    if active: sql+=" AND a.status NOT IN ('accepted','rejected','withdrawn')"
+    sql+=" ORDER BY a.updated_at DESC,a.id DESC LIMIT ?";args.append(int(limit))
+    connection=connect(path,create=False)
+    try:return [dict(row) for row in connection.execute(sql,args)]
+    finally:connection.close()
+
+
+def list_followups(path=DEFAULT_DB_PATH, *, today, due=False, include_terminal=False, limit=100):
+    schema_version(path);today=_local_date(today,"Current local date")
+    if not 1<=int(limit)<=1000: raise DatabaseError("Follow-up limit must be 1..1000")
+    sql="SELECT a.*,v.title,v.employer,v.location FROM applications a JOIN vacancies v ON v.id=a.vacancy_id WHERE 1=1";args=[]
+    if not include_terminal: sql+=" AND a.status NOT IN ('accepted','rejected','withdrawn')"
+    if due: sql+=" AND a.next_follow_up_at IS NOT NULL AND a.next_follow_up_at<=?";args.append(today)
+    sql+=" ORDER BY CASE WHEN a.next_follow_up_at IS NULL THEN 1 ELSE 0 END,a.next_follow_up_at,a.id LIMIT ?";args.append(int(limit))
+    connection=connect(path,create=False)
+    try:
+        result=[]
+        for row in connection.execute(sql,args):
+            item=dict(row);date_value=item["next_follow_up_at"]
+            item["follow_up_bucket"]="none" if not date_value else "overdue" if date_value<today else "today" if date_value==today else "upcoming"
+            result.append(item)
+        return result
+    finally:connection.close()
+
+
+def personal_state(path, vacancy_id):
+    schema_version(path);connection=connect(path,create=False)
+    try:
+        review=_review_status(connection,vacancy_id)
+        application=connection.execute("SELECT id,status FROM applications WHERE vacancy_id=? ORDER BY CASE WHEN status IN ('accepted','rejected','withdrawn') THEN 1 ELSE 0 END,id DESC LIMIT 1",(vacancy_id,)).fetchone()
+        return {"review_status":review,"application_id":application["id"] if application else None,"application_status":application["status"] if application else None}
+    finally:connection.close()

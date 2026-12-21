@@ -28,6 +28,7 @@ TRACKING = {"fbclid", "gclid", "dclid", "msclkid", "ref", "referrer", "source", 
 DEFAULT_SOURCE_CONFIG = ROOT / "config" / "sources.toml"
 DEFAULT_PROFILE = ROOT / "config" / "candidate.toml"
 LOCAL_PROFILE = ROOT / "config" / "candidate.local.toml"
+APPLICATION_STATUS_CHOICES = ("preparing","applied","screening","assessment","interview","offer","accepted","rejected","withdrawn")
 
 
 def clean(value):
@@ -935,14 +936,16 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
         hint=f"- Manual search hint: {j.get('manual_search_hint')}" if j.get("discovery_channel")=="gmail" and not j.get("original_job_url") and j.get("manual_search_hint") else None
         original=f"[original]({j['original_job_url']})" if j.get("original_job_url") else "original vacancy URL unavailable"
         db_status=f"- Discovery history: {j['discovery_status']} (vacancy ID {j['persistent_vacancy_id']})" if j.get("discovery_status") and j.get("persistent_vacancy_id") else None
-        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; {original} | {app}",*([hint] if hint else []),*([db_status] if db_status else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",*([f"- Verification considerations: {'; '.join(j.get('verification_requirements',[]))}"] if j.get('verification_requirements') else []),""]
+        personal=f"- Personal review: {j['personal_review_status']}" if j.get("personal_review_status") else None
+        application=f"- Application progress: #{j['application_id']} {j['application_status']}" if j.get("application_id") and j.get("application_status") else None
+        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; {original} | {app}",*([hint] if hint else []),*([db_status] if db_status else []),*([personal] if personal else []),*([application] if application else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",*([f"- Verification considerations: {'; '.join(j.get('verification_requirements',[]))}"] if j.get('verification_requirements') else []),""]
     for heading, category in (("Primary recommendations","Recommended"),("Stretch opportunities","Stretch opportunity"),("Relevant vacancies requiring verification","Requires verification"),("Secondary opportunities","Secondary opportunity")):
         lines.extend(["",f"## {heading}",""])
         selected=sorted((j for j in categories[category] if j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),-(x.get('information_confidence') or 0)))
         lines.extend(sum((concise(j) for j in selected),[]) if selected else ["- None"])
     other_verification=sorted((j for j in categories["Requires verification"] if not j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),x.get('title') or ""))
     lines.extend(["", "## Other vacancies requiring verification", ""])
-    lines.extend([f"- {j.get('title') or 'Unknown title'} — {j.get('company') or 'Unknown company'} ({j.get('recommendation_reason') or '; '.join(j.get('verification_requirements',[])[:2]) or 'manual review'})" + (f" — {j.get('discovery_status')} (vacancy ID {j.get('persistent_vacancy_id')})" if j.get("discovery_status") and j.get("persistent_vacancy_id") else "") for j in other_verification] or ["- None"])
+    lines.extend([f"- {j.get('title') or 'Unknown title'} — {j.get('company') or 'Unknown company'} ({j.get('recommendation_reason') or '; '.join(j.get('verification_requirements',[])[:2]) or 'manual review'})" + (f" — {j.get('discovery_status')} (vacancy ID {j.get('persistent_vacancy_id')})" if j.get("discovery_status") and j.get("persistent_vacancy_id") else "") + (f" — personal review {j['personal_review_status']}" if j.get("personal_review_status") else "") + (f" — application #{j['application_id']} {j['application_status']}" if j.get("application_id") and j.get("application_status") else "") for j in other_verification] or ["- None"])
     exclusion_lines=[f"- {reason}: {count}" for reason,count in excluded.most_common()] or ["- None"]
     lead_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('vacancy_status')} | {j.get('original_job_url') or 'URL unavailable'}" for j in career_leads+profiles] or ["- None"]
     recruitment_lines=[f"- {j.get('title') or 'Untitled'} | {j.get('original_job_url') or 'URL unavailable'}" for j in recruitment_leads] or ["- None"]
@@ -969,6 +972,7 @@ def _print_database_status(value):
     print(f"Source identities: {value['vacancy_sources']}")
     print(f"Observations: {value['observations']}")
     print(f"Discovery runs: {value['discovery_runs']}")
+    print(f"Application events: {value.get('application_events',0)}")
     for status in ("succeeded", "partial", "failed", "interrupted"):
         print(f"Runs {status}: {value['run_status_counts'].get(status,0)}")
     recent=value["most_recent_run"]
@@ -976,6 +980,9 @@ def _print_database_status(value):
     print("Most recent run: " + (f"#{recent['id']} {recent['mode']} {recent['status']} ({recent['started_at']})" if recent else "none"))
     print("Most recent successful run: " + (f"#{successful['id']} {successful['mode']} ({successful['started_at']})" if successful else "none"))
     print("Current dispositions: " + (", ".join(f"{key} {count}" for key,count in sorted(value["current_dispositions"].items())) or "none"))
+    print("Personal reviews: " + (", ".join(f"{key} {count}" for key,count in sorted(value.get("review_status_counts",{}).items())) or "none"))
+    print("Applications: " + (", ".join(f"{key} {count}" for key,count in sorted(value.get("application_status_counts",{}).items())) or "none"))
+    print(f"Actionable follow-ups: {value.get('actionable_followups',0)}")
 
 
 def _print_history(rows):
@@ -989,6 +996,121 @@ def _print_history(rows):
         duration=metrics.get("duration_seconds")
         elapsed=f"; duration {duration:.2f}s" if isinstance(duration,(int,float)) else ""
         print(f"#{row['id']} | {row['started_at']} | {row['mode']} | {row['status']} | observed {metrics.get('records_observed',0)}; new {metrics.get('new',0)}; updated {metrics.get('updated',0)}; unchanged {metrics.get('unchanged',0)}{elapsed} | requests: {request_text} | collection errors: {len(row['errors'])}")
+
+
+def _print_local_vacancy(row):
+    print(f"#{row['id']} | {row.get('review_status','unreviewed')} | {row.get('title') or 'Unknown title'} | {row.get('employer') or 'Unknown employer'} | {row.get('location') or 'Unknown location'} | automated: {row.get('disposition') or 'Unknown'} | applications: {row.get('application_count',len(row.get('applications',[])))}")
+
+
+def _print_vacancy_detail(row):
+    print(f"Vacancy #{row['id']}: {row.get('title') or 'Unknown title'}")
+    print(f"Employer: {row.get('employer') or 'Unknown'}")
+    print(f"Location: {row.get('location') or 'Unknown'}")
+    print(f"Original URL: {row.get('canonical_url') or 'Unavailable'}")
+    print(f"Discovery provenance: {row.get('sources') or 'Unknown'}")
+    print(f"First seen: {row.get('first_seen_at') or 'Not recorded'}")
+    print(f"Last seen: {row.get('last_seen_at') or 'Not recorded'}")
+    print(f"Automated classification: {row.get('disposition') or 'Unknown'}")
+    print(f"Personal review status: {row.get('review_status','unreviewed')}")
+    description=row.get('record',{}).get('description')
+    print(f"Description: {description or 'Unavailable'}")
+    print("Review history:")
+    for event in row.get('review_history',[]):
+        print(f"  {event['created_at']} | {event.get('review_status') or 'note only'} | {event.get('note') or ''}")
+    if not row.get('review_history'): print("  None")
+    print("Applications:")
+    for app in row.get('applications',[]): print(f"  #{app['id']} | {app['status']} | submitted {app.get('submitted_at') or 'Unknown'}")
+    if not row.get('applications'): print("  None")
+
+
+def _print_application_detail(app):
+    print(f"Application #{app['id']} for vacancy #{app['vacancy_id']}: {app.get('title') or 'Unknown title'}")
+    print(f"Status: {app['status']} | Employer: {app.get('employer') or 'Unknown'} | Location: {app.get('location') or 'Unknown'}")
+    print(f"Channel: {app.get('channel') or 'Unknown'} | Submitted: {app.get('submitted_at') or 'Unknown'}")
+    print(f"Application URL: {app.get('application_url') or 'Unavailable'}")
+    print(f"Next follow-up: {app.get('next_follow_up_at') or 'None'}")
+    print(f"CV reference: {app.get('cv_reference') or 'None'}")
+    print(f"Cover-letter reference: {app.get('cover_letter_reference') or 'None'}")
+    print("Application history:")
+    for event in app.get('events',[]):
+        print(f"  {event['event_at']} | {event['event_type']} | {event.get('previous_status') or '—'} -> {event.get('new_status') or '—'} | {event.get('note') or ''}")
+
+
+def _local_tracking_command(args, db):
+    path=args.db_path or db.DEFAULT_DB_PATH
+    db.schema_version(path)  # local commands are read-only until a concrete operation writes.
+    profile=load_profile(args.profile)
+    timezone_name=profile.get('candidate_timezone','Asia/Makassar')
+    if args.add_vacancy:
+        if not args.title: raise db.DatabaseError("--add-vacancy requires --title")
+        note=args.note[0] if args.note and len(args.note)==1 else None
+        if args.note and len(args.note)!=1: raise db.DatabaseError("Manual entry uses --note TEXT")
+        result=db.add_manual_vacancy(path,title=args.title,employer=args.employer,location=args.location,url=args.url,source=args.manual_source,description=args.description,note=note)
+        print(f"Manual vacancy {'reused' if not result['created'] else 'saved'} as #{result['vacancy_id']}")
+        if result.get('possible_identity_conflict'): print("Possible identity conflict; existing records were retained conservatively.")
+        return 0
+    if args.edit_vacancy is not None:
+        result=db.edit_vacancy(path,args.edit_vacancy,title=args.title,employer=args.employer,location=args.location,url=args.url,description=args.description,source=args.manual_source)
+        print(f"Vacancy #{result['id']} updated locally; discovery provenance and applications remain linked.")
+        return 0
+    if args.vacancies:
+        rows=db.list_vacancies(path,review_status=args.review_status,classification=args.classification,search=args.search,source=args.vacancy_source,application_filter=args.application_filter,limit=args.limit)
+        for row in rows: _print_local_vacancy(row)
+        if not rows: print("No matching vacancies.")
+        return 0
+    if args.vacancy is not None:
+        _print_vacancy_detail(db.get_vacancy(path,args.vacancy));return 0
+    if args.review:
+        vacancy_id,status=args.review
+        note=None
+        if args.note:
+            if len(args.note)==1: note=args.note[0]
+            elif len(args.note)==2 and int(args.note[0])==int(vacancy_id): note=args.note[1]
+            else: raise db.DatabaseError("Review note must be --note TEXT or --note VACANCY_ID TEXT")
+        current=db.add_review_event(path,int(vacancy_id),review_status=status,note=note)
+        print(f"Vacancy #{vacancy_id} personal review status: {current}");return 0
+    if args.note and not args.update_application:
+        if len(args.note)!=2: raise db.DatabaseError("Use --note VACANCY_ID TEXT")
+        vacancy_id,note=args.note
+        current=db.add_review_event(path,int(vacancy_id),note=note)
+        print(f"Review note added to vacancy #{vacancy_id}; status remains {current}.");return 0
+    if args.apply is not None:
+        if args.note: raise db.DatabaseError("Use --application-note for application notes")
+        result=db.create_application(path,args.apply,status=args.application_status or "preparing",channel=args.channel,application_url=args.application_url,submitted_at=args.submitted_at,cv_reference=args.cv_reference,cover_letter_reference=args.cover_letter_reference,follow_up_date=args.follow_up_date,timezone_name=timezone_name,reapply=args.reapply)
+        if result["created"]: print(f"Local application #{result['id']} recorded with status {result['status']}.")
+        else: print(f"Application already recorded as #{result['id']} with status {result['status']}."+(" Use --reapply after a terminal application to record a new attempt." if result.get('reapply_required') else ""))
+        return 0
+    if args.applications:
+        rows=db.list_applications(path,status=args.application_status,active=args.active,limit=args.limit)
+        for app in rows: print(f"#{app['id']} | vacancy #{app['vacancy_id']} | {app['status']} | {app.get('title') or 'Unknown title'} | {app.get('employer') or 'Unknown employer'} | submitted {app.get('submitted_at') or 'Unknown'}")
+        if not rows: print("No matching applications.")
+        return 0
+    if args.application is not None:
+        _print_application_detail(db.get_application(path,args.application));return 0
+    if args.update_application:
+        application_id=int(args.update_application[0]);status=args.update_application[1] if len(args.update_application)>1 else None
+        if len(args.update_application)>2: raise db.DatabaseError("Use --update-application ID [STATUS]")
+        note=None
+        if args.note:
+            if len(args.note)==1: note=args.note[0]
+            elif len(args.note)==2 and int(args.note[0])==application_id: note=args.note[1]
+            else: raise db.DatabaseError("Application note must be --note TEXT or --note APPLICATION_ID TEXT")
+        follow=args.follow_up_date
+        result=db.update_application(path,application_id,status=status,note=note,channel=args.channel,application_url=args.application_url,submitted_at=args.submitted_at,cv_reference=args.cv_reference,cover_letter_reference=args.cover_letter_reference,follow_up_date=None if follow and follow.casefold()=="none" else follow,clear_follow_up=bool(follow and follow.casefold()=="none"),reopen=args.reopen,correct_status=args.correct_status,timezone_name=timezone_name)
+        print(f"Application #{application_id} is {result['status']}.");return 0
+    if args.application_note:
+        application_id,note=args.application_note
+        result=db.update_application(path,int(application_id),note=note,timezone_name=timezone_name)
+        print(f"Note added to application #{application_id}; status remains {result['status']}.");return 0
+    if args.follow_ups:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        today=datetime.now(ZoneInfo(timezone_name)).date().isoformat()
+        rows=db.list_followups(path,today=today,due=args.due,include_terminal=args.include_terminal,limit=args.limit)
+        for app in rows: print(f"#{app['id']} | {app['follow_up_bucket']} | {app.get('next_follow_up_at') or 'No follow-up date'} | {app['status']} | {app.get('title') or 'Unknown title'} | {app.get('employer') or 'Unknown employer'}")
+        if not rows: print("No matching follow-ups.")
+        return 0
+    raise db.DatabaseError("No local tracking command was selected")
 
 
 def main(argv=None):
@@ -1026,12 +1148,52 @@ def main(argv=None):
     parser.add_argument("--history",action="store_true",help="Show recent persisted discovery runs")
     parser.add_argument("--history-limit",type=int,default=10,help="Maximum discovery history rows to display (1..1000)")
     parser.add_argument("--db-path",type=Path,help="SQLite database path (default: <repository>/data/job-radar.sqlite3)")
+    parser.add_argument("--add-vacancy",action="store_true",help="Add a manual vacancy locally; no URL is fetched")
+    parser.add_argument("--edit-vacancy",type=int,metavar="ID",help="Correct or enrich local vacancy metadata")
+    parser.add_argument("--vacancies",action="store_true",help="List local vacancies")
+    parser.add_argument("--vacancy",type=int,metavar="ID",help="Show local vacancy details and history")
+    parser.add_argument("--title",help="Vacancy title (manual add/edit)")
+    parser.add_argument("--employer",help="Employer name (manual add/edit)")
+    parser.add_argument("--location",help="Vacancy location (manual add/edit)")
+    parser.add_argument("--url",help="Original vacancy URL (stored locally after safe normalization; never fetched)")
+    parser.add_argument("--description",help="Vacancy description for manual add/edit")
+    parser.add_argument("--manual-source",help="Manual provenance label (for example threads or referral)")
+    parser.add_argument("--review",nargs=2,metavar=("VACANCY_ID","STATUS"),help="Set personal review status")
+    parser.add_argument("--note",nargs="+",help="Review note: TEXT with --review/add-vacancy, or VACANCY_ID TEXT")
+    parser.add_argument("--review-status",choices=("unreviewed","interested","shortlisted","skipped","archived"),help="Filter vacancies by personal review status")
+    parser.add_argument("--classification",help="Filter by latest automated disposition")
+    parser.add_argument("--search",help="Search vacancy title or employer")
+    parser.add_argument("--vacancy-source",help="Filter by discovery provenance")
+    parser.add_argument("--application-filter",choices=("yes","no"),help="Filter vacancies by application presence")
+    parser.add_argument("--apply",type=int,metavar="VACANCY_ID",help="Record a local application; never submits externally")
+    parser.add_argument("--application-status",choices=APPLICATION_STATUS_CHOICES,help="Initial application status or application list filter")
+    parser.add_argument("--reapply",action="store_true",help="Record a new attempt after previous applications are terminal")
+    parser.add_argument("--applications",action="store_true",help="List local applications")
+    parser.add_argument("--active",action="store_true",help="Show only non-terminal applications")
+    parser.add_argument("--application",type=int,metavar="ID",help="Show local application details and history")
+    parser.add_argument("--update-application",nargs="+",metavar="VALUE",help="Update application: ID [STATUS]")
+    parser.add_argument("--application-note",nargs=2,metavar=("ID","TEXT"),help="Append a note to an application")
+    parser.add_argument("--channel",help="Application channel (for example email or job board)")
+    parser.add_argument("--application-url",help="Application reference URL; never fetched")
+    parser.add_argument("--submitted-at",help="Actual submission date, YYYY-MM-DD")
+    parser.add_argument("--cv-reference",help="Local or document reference only; no file is opened")
+    parser.add_argument("--cover-letter-reference",help="Local or document reference only; no file is opened")
+    parser.add_argument("--follow-up-date",help="Follow-up date YYYY-MM-DD; use none to clear on update")
+    parser.add_argument("--reopen",action="store_true",help="Explicitly reopen a terminal application to an active status")
+    parser.add_argument("--correct-status",action="store_true",help="Record an explicit application status correction")
+    parser.add_argument("--follow-ups",action="store_true",help="List local follow-up dates")
+    parser.add_argument("--due",action="store_true",help="Show overdue and due-today follow-ups")
+    parser.add_argument("--include-terminal",action="store_true",help="Include terminal applications in follow-up lists")
+    parser.add_argument("--limit",type=int,default=50,help="Bounded local list output (1..1000)")
     args=parser.parse_args(argv)
     run_id=None
     persistence_db_path=None
     try:
         db_command=sum(bool(x) for x in (args.db_init,args.db_status,args.history))
         discovery_flags=(args.dry_run,args.plan,args.plan_ats,args.plan_gmail,args.list_companies,args.ats,args.ats_only,args.gmail,args.gmail_only,args.replay is not None,args.gmail_fixtures is not None,args.ats_fixtures is not None)
+        local_note_action=bool(args.note and not args.add_vacancy and not args.review and not args.update_application)
+        local_actions=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,local_note_action,args.apply is not None,args.applications,args.application is not None,args.update_application is not None,args.application_note is not None,args.follow_ups)
+        local_requested=any(local_actions)
         if args.live and args.offline: raise ValueError("--live and --offline cannot be combined")
         if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
         if args.live and args.replay: raise ValueError("--live and --replay cannot be combined")
@@ -1044,6 +1206,26 @@ def main(argv=None):
             if missing: raise ValueError("Replay input is missing " + ", ".join(missing))
             if args.gmail_fixtures and not args.gmail_fixtures.is_dir(): raise ValueError("--gmail-fixtures must point to an existing directory")
             if args.ats_fixtures and not args.ats_fixtures.is_dir(): raise ValueError("--ats-fixtures must point to an existing directory")
+        if local_requested:
+            if args.live or args.persist or db_command or args.replay or args.gmail_fixtures or args.ats_fixtures or args.gmail or args.gmail_only or args.ats or args.ats_only or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or args.dry_run or args.source:
+                raise ValueError("Local tracking commands cannot be combined with discovery, replay, planning, --persist, or --live options")
+            if sum(bool(value) for value in local_actions)!=1: raise ValueError("Choose exactly one local tracking command per invocation")
+            metadata=(args.channel,args.application_url,args.submitted_at,args.cv_reference,args.cover_letter_reference,args.follow_up_date)
+            vacancy_fields=(args.title,args.employer,args.location,args.url,args.description,args.manual_source)
+            if any(value is not None for value in vacancy_fields) and not (args.add_vacancy or args.edit_vacancy is not None): raise ValueError("Vacancy fields require --add-vacancy or --edit-vacancy ID")
+            if any(value is not None for value in metadata) and not (args.apply is not None or args.update_application): raise ValueError("Application metadata requires --apply or --update-application")
+            if args.application_status and not (args.apply is not None or args.applications): raise ValueError("--application-status requires --apply or --applications")
+            if args.reapply and args.apply is None: raise ValueError("--reapply requires --apply")
+            if (args.reopen or args.correct_status) and not args.update_application: raise ValueError("--reopen/--correct-status require --update-application")
+            if (args.due or args.include_terminal) and not args.follow_ups: raise ValueError("--due and --include-terminal require --follow-ups")
+            if args.active and not args.applications: raise ValueError("--active requires --applications")
+            if any((args.review_status,args.classification,args.search,args.vacancy_source,args.application_filter)) and not args.vacancies: raise ValueError("Vacancy filters require --vacancies")
+            if args.limit!=50 and not (args.vacancies or args.applications or args.follow_ups): raise ValueError("--limit requires a local list command")
+            import job_radar_db as db
+            try: return _local_tracking_command(args,db)
+            except (db.DatabaseError,ValueError) as exc:
+                print(f"Local tracking error: {exc}")
+                return 1
         if args.live and (args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies):
             raise ValueError("--live cannot be combined with planning, listing, or dry-run commands")
         safe_mode = bool(args.replay or args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or db_command)
@@ -1201,6 +1383,10 @@ def main(argv=None):
                 if 0<=index<len(jobs):
                     jobs[index]["persistent_vacancy_id"]=outcome["vacancy_id"]
                     jobs[index]["discovery_status"]=outcome["change_type"]
+                    personal=db.personal_state(persistence_db_path,outcome["vacancy_id"])
+                    jobs[index]["personal_review_status"]=personal["review_status"]
+                    jobs[index]["application_id"]=personal["application_id"]
+                    jobs[index]["application_status"]=personal["application_status"]
             text=report(jobs,totals,errors,requests,time.monotonic()-start,mode,None,sources,queried,ats_meta,gmail_meta,persistence)
             write_outputs(args.output_dir,raw,jobs,text)
         print(f"Processed {len(jobs)} unique results; requests: Brave {requests['brave']}, Himalayas {requests['himalayas']}, ATS {requests.get('ats',0)}, Gmail {requests.get('gmail',0)}; errors: {len(errors)}. See {args.output_dir/'report.md'}")

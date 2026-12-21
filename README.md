@@ -207,3 +207,48 @@ job-radar --history --db-path /tmp/job-radar-mvp-validation/history.sqlite3
 ```
 
 Replay is labeled as replay in run history; its execution timestamps describe the replay run and are not represented as original live discovery timestamps. No existing output directory is automatically imported. No cloud service, paid service, added runtime dependency, scheduler, or application tracking is involved.
+
+## MVP v2 local application tracking
+
+MVP v2 extends the same local SQLite database to schema version 2. Run `--db-init` explicitly to create a new database or migrate an existing version 1 database. Migration adds application tables in a transaction and preserves all discovery rows and IDs. Read-only commands do not create a database or perform migrations. Existing databases are never recreated or destructively migrated.
+
+Job Radar keeps three state dimensions separate:
+
+- **Automated classification** is derived by discovery and is not changed by personal choices.
+- **Personal review** is `unreviewed` (the default), `interested`, `shortlisted`, `skipped`, or `archived`. Archived is a personal decision and does not mean an employer closed a vacancy.
+- **Application progress** is `preparing`, `applied`, `screening`, `assessment`, `interview`, `offer`, `accepted`, `rejected`, or `withdrawn`. It is never inferred from discovery or classification. Progress may be non-linear. Accepted, rejected, and withdrawn are terminal; return to an active status requires `--reopen` or `--correct-status`.
+
+Review and application events are append-only. Note-only review events leave status intact. Application metadata and status changes are recorded transactionally. Repeated identical status updates do not add duplicate status events. An `applied` status entered as happening now gets today's date in the configured candidate timezone; imported advanced applications retain an unknown submission date unless supplied. Follow-ups use local dates, and terminal applications are omitted from actionable follow-ups by default.
+
+Manual vacancies do not fabricate discovery runs, automated classification, posting dates, or request counts. An exact safe canonical URL can reuse a vacancy; ambiguous titles remain separate. `--edit-vacancy` enriches a record without merging or unlinking provenance or applications. Vacancy URLs and document references are stored as references only: Job Radar never opens, fetches, uploads, or submits anything. `--apply` records a local application and never applies to an employer.
+
+```sh
+job-radar --db-init
+job-radar --add-vacancy --title "Backend Developer" --employer "Example Company" \
+  --location "Jakarta, Indonesia" --url "https://example.com/careers/backend" \
+  --manual-source threads
+job-radar --vacancies --review-status unreviewed
+job-radar --review 42 shortlisted --note "Good match to review"
+job-radar --apply 42 --application-status preparing
+job-radar --update-application 7 applied --channel email --submitted-at 2026-12-21 \
+  --cv-reference "documents/backend-cv.pdf"
+job-radar --update-application 7 screening --note "Recruiter requested availability"
+job-radar --update-application 7 --follow-up-date 2026-12-28
+job-radar --applications --active
+job-radar --follow-ups --due
+job-radar --application 7
+```
+
+Use `--application-note ID TEXT` for a standalone application note. Use `--follow-up-date none` to clear a date. `--reapply` starts a separate attempt after a terminal application and preserves earlier history. `--correct-status` records an explicit correction.
+
+Offline persistence tests must use a non-production database:
+
+```sh
+job-radar --db-init --db-path output/mvp-v2-check/history.sqlite3
+job-radar --offline --replay output/v4.1-live-5-review --persist \
+  --db-path output/mvp-v2-check/history.sqlite3 --output-dir output/mvp-v2-check/replay-a
+job-radar --db-status --db-path output/mvp-v2-check/history.sqlite3
+job-radar --history --db-path output/mvp-v2-check/history.sqlite3
+```
+
+Persisted discovery reports can annotate vacancies with internal ID, personal review status, and existing application status. These fields do not change discovery scoring or suppress records. Application data, references, notes, generated reports, databases, sidecars, and backups are private local data ignored by Git. Keep backups protected and out of cloud-synced folders. Local tracking adds no paid service, runtime dependency, or network behavior.

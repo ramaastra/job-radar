@@ -43,7 +43,7 @@ def test_schema_initialization_is_idempotent_versioned_and_foreign_keys_enabled(
     path = tmp_path / "private" / "history.sqlite3"
     assert db.initialize(path) == path.resolve()
     assert db.initialize(path) == path.resolve()
-    assert db.schema_version(path) == 1
+    assert db.schema_version(path) == 2
     with db.connect(path, create=False) as connection:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         with pytest.raises(sqlite3.IntegrityError):
@@ -52,6 +52,47 @@ def test_schema_initialization_is_idempotent_versioned_and_foreign_keys_enabled(
         assert path.stat().st_mode & 0o777 == 0o600
         assert path.parent.stat().st_mode & 0o777 == 0o700
     assert db.canonicalize_url("https://jobs.example/view?id=private&job_id=stable-42") == "https://jobs.example/view?job_id=stable-42"
+
+
+def make_populated_v1(path):
+    connection=sqlite3.connect(path)
+    connection.executescript("BEGIN EXCLUSIVE;"+db.SCHEMA+"PRAGMA user_version=1; COMMIT;")
+    connection.execute("INSERT INTO vacancies(id,title,employer,location,canonical_url,first_seen_at,last_seen_at,last_changed_at,current_content_hash,current_record_json) VALUES(7,'Preserved Vacancy','Example Co','Jakarta',NULL,'first','last','changed','hash','{}')")
+    connection.execute("INSERT INTO vacancy_sources(id,vacancy_id,source,identity_namespace,external_id,source_url,first_seen_at,last_seen_at) VALUES(11,7,'himalayas','source','himalayas',NULL,'first','last')")
+    connection.execute("INSERT INTO discovery_runs(id,started_at,completed_at,mode,status,metrics_json,errors_json,output_directory) VALUES(13,'start','finish','offline replay','succeeded','{}','[]','/tmp/old')")
+    connection.execute("INSERT INTO observations(id,vacancy_id,run_id,observed_at,content_hash,record_json,disposition,change_type) VALUES(17,7,13,'observed','hash','{}','Requires verification','new')")
+    connection.commit();connection.close()
+
+
+def test_schema_v1_migration_preserves_discovery_data_and_ids(tmp_path):
+    path=tmp_path/"v1.sqlite3";make_populated_v1(path)
+    assert db.initialize(path)==path.resolve()
+    assert db.schema_version(path)==2
+    with db.connect(path,create=False) as connection:
+        assert tuple(connection.execute("SELECT id,current_content_hash FROM vacancies").fetchone())==(7,"hash")
+        assert tuple(connection.execute("SELECT id,vacancy_id,external_id FROM vacancy_sources").fetchone())==(11,7,"himalayas")
+        assert tuple(connection.execute("SELECT id,status,output_directory FROM discovery_runs").fetchone())==(13,"succeeded","/tmp/old")
+        assert tuple(connection.execute("SELECT id,vacancy_id,run_id,content_hash FROM observations").fetchone())==(17,7,13,"hash")
+        assert connection.execute("SELECT COUNT(*) FROM applications").fetchone()[0]==0
+
+
+def test_failed_v1_migration_rolls_back_without_changing_existing_records(tmp_path,monkeypatch):
+    path=tmp_path/"v1.sqlite3";make_populated_v1(path)
+    monkeypatch.setitem(db.MIGRATIONS,2,"CREATE TABLE incomplete_migration (id INTEGER; -- intentional syntax failure")
+    with pytest.raises(db.DatabaseError): db.initialize(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0]==1
+        assert connection.execute("SELECT id,title,current_content_hash FROM vacancies").fetchone()==(7,"Preserved Vacancy","hash")
+        assert connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='applications'").fetchone()[0]==0
+
+
+def test_read_only_status_does_not_create_or_migrate(tmp_path):
+    missing=tmp_path/"missing.sqlite3"
+    with pytest.raises(db.DatabaseError,match="does not exist"): db.status(missing)
+    assert not missing.exists()
+    old=tmp_path/"v1.sqlite3";make_populated_v1(old)
+    with pytest.raises(db.DatabaseError,match="not initialized"): db.status(old)
+    with sqlite3.connect(old) as connection: assert connection.execute("PRAGMA user_version").fetchone()[0]==1
 
 
 def test_newer_schema_is_rejected_without_modification(tmp_path):
@@ -272,6 +313,7 @@ def replay_input(path):
 def test_cli_replay_persistence_isolated_and_idempotent(tmp_path):
     source=tmp_path/"input"; replay_input(source)
     database=tmp_path/"isolated"/"history.sqlite3"
+    db.initialize(database)
     for iteration in range(2):
         output=tmp_path/f"run-{iteration}"
         assert jr.main(["--replay",str(source),"--persist","--db-path",str(database),"--output-dir",str(output)])==0
@@ -296,7 +338,7 @@ def test_cli_database_only_commands_do_not_call_collectors(tmp_path,monkeypatch,
     assert jr.main(["--db-status","--db-path",str(path)])==0
     assert jr.main(["--history","--history-limit","3","--db-path",str(path)])==0
     output=capsys.readouterr().out
-    assert "Schema version: 1" in output and "Consolidated vacancies: 0" in output and "No discovery history." in output
+    assert "Schema version: 2" in output and "Consolidated vacancies: 0" in output and "No discovery history." in output
 
 
 def test_cli_replay_requires_isolated_database_and_never_initializes_default(tmp_path,monkeypatch):
@@ -321,6 +363,7 @@ def test_nonpersistent_cli_does_not_create_database(tmp_path,monkeypatch):
 def test_cli_persistence_failure_keeps_generated_outputs_and_marks_run_failed(tmp_path,monkeypatch):
     source=tmp_path/"input"; replay_input(source)
     database=tmp_path/"history.sqlite3"; output=tmp_path/"output"
+    db.initialize(database)
     def fail(*args,**kwargs): raise db.DatabaseError("synthetic persistence failure")
     monkeypatch.setattr(db,"persist_run",fail)
     assert jr.main(["--replay",str(source),"--persist","--db-path",str(database),"--output-dir",str(output)])==1
@@ -332,6 +375,7 @@ def test_cli_persistence_failure_keeps_generated_outputs_and_marks_run_failed(tm
 def test_unhandled_discovery_failure_does_not_leave_run_successful(tmp_path,monkeypatch):
     source=tmp_path/"input"; replay_input(source)
     database=tmp_path/"history.sqlite3"
+    db.initialize(database)
     monkeypatch.setattr(jr,"process",lambda *args,**kwargs: (_ for _ in ()).throw(RuntimeError("synthetic collector failure")))
     with pytest.raises(RuntimeError,match="synthetic collector failure"):
         jr.main(["--replay",str(source),"--persist","--db-path",str(database),"--output-dir",str(tmp_path/"out")])
@@ -348,6 +392,7 @@ def test_replay_with_gmail_fixtures_persists_without_gws(tmp_path,monkeypatch):
     source=tmp_path/"input"; replay_input(source)
     fixture_dir=Path(__file__).parent/"fixtures"/"gmail"
     database=tmp_path/"history.sqlite3"
+    db.initialize(database)
     import job_radar_gmail as gmail
     monkeypatch.setattr(gmail,"gws_call",lambda *a,**k: (_ for _ in ()).throw(AssertionError("GWS invoked")))
     assert jr.main(["--replay",str(source),"--gmail-fixtures",str(fixture_dir),"--persist","--db-path",str(database),"--output-dir",str(tmp_path/"out")])==0
