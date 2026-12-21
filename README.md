@@ -12,6 +12,7 @@ Python 3.12+ is required. With Miniconda:
 conda env create -f environment.yml
 conda activate job-radar
 python -m pip install -e '.[dev]'
+cd /tmp && python -c 'import job_radar_gmail; print("Gmail adapter import OK")'
 ```
 
 Create `.env` with `BRAVE_API_KEY=your_key` for live search. Do not share or commit it. Himalayas needs no key. The editable installation provides the `job-radar` command.

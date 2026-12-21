@@ -118,3 +118,69 @@ def test_offline_gmail_fixture_replay_uses_no_gws(tmp_path,monkeypatch):
     data=json.loads((out/"gmail.json").read_text())
     assert data and (out/"report.md").exists()
 
+
+@pytest.mark.parametrize("mode", ["gmail", "gmail-empty", "gmail-error", "ats", "default", "combined", "replay"])
+def test_cli_collection_modes_initialize_metadata_and_isolate_sources(tmp_path,monkeypatch,mode):
+    calls=[]
+    vacancy={"title":"Backend Developer","company":"Synthetic Co","location":"Jakarta","original_job_url":"https://id.indeed.com/viewjob?jk=abc12345","vacancy_id":"abc12345","originating_platform":"indeed_digest","source_ids":["gmail:indeed_digest"]}
+    def collect(*args,**kwargs):
+        calls.append("default")
+        return {"brave":[],"himalayas":[],"ats":{"greenhouse":[],"lever":[],"ashby":[]}},[],{"brave":2,"himalayas":3}
+    def collect_ats(*args,**kwargs):
+        calls.append("ats")
+        raw={"brave":[],"himalayas":[],"ats":{"greenhouse":[],"lever":[],"ashby":[]},"companies":{}}
+        return raw,[],{"brave":0,"himalayas":0},1,{},[{"company":{"company_id":"synthetic"}}]
+    gmail_errors=["synthetic collector error"] if mode=="gmail-error" else []
+    gmail_rows=[] if mode=="gmail-empty" else [vacancy]
+    def collect_gmail(**kwargs):
+        calls.append("gmail")
+        return gmail_rows,{"request_budget":kwargs["request_budget"],"api_invocations":2,"messages_listed":1,"messages_retrieved":1,"messages_parsed":int(bool(gmail_rows)),"ignored":0,"unsupported":0,"errors":gmail_errors,"by_platform":{"indeed_digest":len(gmail_rows)},"unresolved_links":0}
+    monkeypatch.setattr(jr,"collect",collect)
+    monkeypatch.setattr(jr,"collect_with_ats",collect_ats)
+    monkeypatch.setattr(gmail,"collect_gmail",collect_gmail)
+    inp=tmp_path/"input"; inp.mkdir(exist_ok=True)
+    (inp/"brave.json").write_text("[]"); (inp/"himalayas.json").write_text("[]")
+    out=tmp_path/mode
+    argv={
+        "gmail":["--gmail-only"],
+        "gmail-empty":["--gmail-only"],
+        "gmail-error":["--gmail-only"],
+        "ats":["--ats-only"],
+        "default":[],
+        "combined":["--ats","--gmail"],
+        "replay":["--replay",str(inp)],
+    }[mode]
+    result=jr.main([*argv,"--output-dir",str(out)])
+    assert (out/"report.md").exists() and (out/"jobs.json").exists()
+    report=(out/"report.md").read_text()
+    assert "Vacancy dispositions accounted for:" in report
+    expected_calls={
+        "gmail":["gmail"],"gmail-empty":["gmail"],"gmail-error":["gmail"],
+        "ats":["ats"],"default":["default"],"combined":["ats","gmail"],"replay":[],
+    }
+    assert calls==expected_calls[mode]
+    assert (result==1)==(mode=="gmail-error")
+    if mode.startswith("gmail"):
+        assert "## Gmail collection" in report
+        assert "- Explicit GWS API invocations: 2" in report
+        assert "- Requests made this run: Brave 0, Himalayas 0, Gmail 2" in report
+    if mode in {"ats","combined"}:
+        assert "- Direct ATS discovery enabled this run: yes" in report
+    if mode=="ats": assert "- Requests made this run: Brave 0, Himalayas 0" in report
+    if mode=="default":
+        assert "- Requests made this run: Brave 2, Himalayas 3" in report
+        assert "## Gmail collection" not in report
+    if mode=="replay":
+        assert "Mode: offline replay" in report and "- Requests made this run: Brave 0, Himalayas 0" in report
+
+
+def test_gmail_only_has_zero_non_gmail_budgets_and_no_optional_ats_metadata_crash(tmp_path,monkeypatch):
+    monkeypatch.setattr(jr,"collect",lambda *a,**k: (_ for _ in ()).throw(AssertionError("existing discovery called")))
+    monkeypatch.setattr(jr,"collect_with_ats",lambda *a,**k: (_ for _ in ()).throw(AssertionError("ATS called")))
+    monkeypatch.setattr(gmail,"collect_gmail",lambda **kw: ([],{"request_budget":kw["request_budget"],"api_invocations":1,"messages_listed":0,"messages_retrieved":0,"messages_parsed":0,"ignored":0,"unsupported":0,"errors":[],"by_platform":{},"unresolved_links":0}))
+    out=tmp_path/"gmail-only"
+    assert jr.main(["--gmail-only","--max-gmail-messages","5","--max-gmail-requests","7","--output-dir",str(out)])==0
+    text=(out/"report.md").read_text()
+    assert "- Requests made this run: Brave 0, Himalayas 0, Gmail 1" in text
+    assert "## Direct ATS coverage" in text and "- Direct ATS discovery enabled this run: no" in text
+

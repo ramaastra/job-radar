@@ -928,6 +928,8 @@ def main(argv=None):
             from job_radar_ats import ASHBY_AGGREGATION_RESTRICTION
             raise ValueError(ASHBY_AGGREGATION_RESTRICTION)
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat();gmail_meta=None
+        # Every collection branch reports the same optional-source shape, even when a source is skipped.
+        ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":ats_plan,"statuses":{}}
         if args.replay:
             raw=_flatten_raw(args.replay,args.ats_fixtures,args.gmail_fixtures);raw["companies"]={c["id"]:c for c in companies};errors=[];requests={"brave":0,"himalayas":0};mode="offline replay"
             if args.gmail_fixtures:
