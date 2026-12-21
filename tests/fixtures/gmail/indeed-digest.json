@@ -1,0 +1,34 @@
+{
+  "id": "synthetic-indeed-digest",
+  "internalDate": "1797854400000",
+  "labelIds": [
+    "Label_synthetic"
+  ],
+  "payload": {
+    "mimeType": "multipart/alternative",
+    "headers": [
+      {
+        "name": "From",
+        "value": "Indeed Alerts <donotreply@jobalert.indeed.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "Synthetic jobs"
+      }
+    ],
+    "parts": [
+      {
+        "mimeType": "text/plain",
+        "body": {
+          "data": "UHl0aG9uIEJhY2tlbmQgRGV2ZWxvcGVyClN5bnRoZXRpYyBFeGFtcGxlIENvIC0gSmFrYXJ0YQpodHRwczovL2lkLmluZGVlZC5jb20vdmlld2pvYj9qaz1hYmMxMjM0NSZ1dG1fc291cmNlPXN5bnRoZXRpYwpSZWFjdCBEZXZlbG9wZXIKU3ludGhldGljIEV4YW1wbGUgQ28gLSBCYW5kdW5nCmh0dHBzOi8vaWQuaW5kZWVkLmNvbS92aWV3am9iP2prPXh5ejY3ODkwJnV0bV9jYW1wYWlnbj1zeW50aGV0aWM"
+        }
+      },
+      {
+        "mimeType": "text/html",
+        "body": {
+          "data": "PHA-UHl0aG9uIEJhY2tlbmQgRGV2ZWxvcGVyPC9wPjxhIGhyZWY9Imh0dHBzOi8vaWQuaW5kZWVkLmNvbS92aWV3am9iP2prPWFiYzEyMzQ1JnV0bV9zb3VyY2U9c3ludGhldGljIj5WaWV3IGpvYjwvYT48cD5SZWFjdCBEZXZlbG9wZXI8L3A-PGEgaHJlZj0iaHR0cHM6Ly9pZC5pbmRlZWQuY29tL3ZpZXdqb2I_ams9eHl6Njc4OTAmdXRtX2NhbXBhaWduPXN5bnRoZXRpYyI-VmlldyBqb2I8L2E-"
+        }
+      }
+    ]
+  }
+}

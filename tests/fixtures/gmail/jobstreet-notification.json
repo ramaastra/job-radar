@@ -1,0 +1,1 @@
+{"id":"synthetic-jobstreet-notification","labelIds":["Label_synthetic"],"payload":{"mimeType":"multipart/alternative","headers":[{"name":"From","value":"JobStreet <noreply@e.jobstreet.com>"},{"name":"Subject","value":"Application received"}],"parts":[{"mimeType":"text/plain","body":{"data":"QXBwbGljYXRpb24gcmVjZWl2ZWQuIFRoYW5rIHlvdS4="}}]}}

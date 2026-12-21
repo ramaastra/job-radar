@@ -2,6 +2,8 @@
 
 A small Python CLI that discovers vacancies through bounded Brave Search requests, Himalayas' public search API, and opt-in employer board APIs. It does not scrape recruitment websites or claim candidate registry entries are integrated. Unknown eligibility and requirements remain explicit.
 
+POC v4 adds opt-in read-only Gmail alert discovery through the locally installed Google Workspace CLI (GWS). It keeps the current normalization, deduplication, eligibility, scoring, and reporting flow.
+
 ## Setup
 
 Python 3.12+ is required. With Miniconda:
@@ -23,8 +25,28 @@ job-radar --dry-run                           # write empty outputs; no requests
 job-radar --max-brave-requests 8              # live discovery (requires Brave key)
 job-radar --source kalibrr                   # live source-specific Brave search
 job-radar --replay output --output-dir replay # offline reprocess raw Brave/Himalayas JSON
+job-radar --plan-gmail                       # describe Gmail operations; no GWS invocation
+job-radar --gmail-only --max-gmail-messages 5 # opt in to bounded Gmail-only live collection
+job-radar --gmail                            # add Gmail to ordinary live discovery
+job-radar --replay output/poc-v3.1-live --gmail-fixtures tests/fixtures/gmail --output-dir output/v4-offline
 pytest
 ```
+
+### Gmail discovery (POC v4)
+
+Gmail is disabled by default. It uses an existing GWS installation and credential/keyring configuration; Job Radar does not implement OAuth, change scopes, or start interactive authentication. Set `GWS_EXECUTABLE` or use `--gws-executable` when GWS is not on PATH. `config/gmail.toml` records defaults; command options can override them.
+
+The application allows only `gmail users labels list`, `gmail users messages list`, and `gmail users messages get`. This is an application-level read-only allowlist, not an OAuth security boundary: the existing `gmail.modify` scope is broader. Gmail collection resolves the exact `Job Radar` label at runtime and stops if it is missing. Message listing uses that label ID and excludes spam/trash; each retrieved message is checked for label membership again. It uses explicit page tokens, does not retry, and does not fetch vacancy links.
+
+Defaults are seven days, 30 messages, and 40 explicit GWS invocations. Label resolution, every list page, and every message retrieval count. GWS may internally retry or perform token operations, so this count is not an exact underlying HTTP request count. Gmail has a separate budget from Brave, Himalayas, and ATS.
+
+Four local representative structures informed the initial parsers: Indeed digest (multiple repeated job cards and `/rc/clk/dl` links with a `jk` identifier), Indeed individual recommendation (opaque `cts.indeed.com` tracking links), LinkedIn alert (repeated title/location/view-job cards with `/comm/jobs/view/<id>/` links), and JobStreet LiNa digest (repeated vacancy cards and compensation/marketing blocks). Parser support is restricted to the verified sender addresses in `job_radar_gmail.py`; JobStreet also requires its Indonesian alert subject phrase because that sender handles other mail. Plain text is preferred for card boundaries, with HTML links used for URL recovery to avoid duplicated cards. Opaque Indeed and JobStreet tracking links are not retained or followed; records without stable links remain verification leads. Unsupported templates and ambiguous card boundaries remain visible diagnostics. Extracted vacancy records can omit employer, posting date, work arrangement, employment type, salary, and complete descriptions when the email does not provide an unambiguous association. Candidate-strength marketing labels are not qualifications.
+
+URLs are only decoded locally. Only HTTP(S) URLs on the matching recruitment platform are accepted, common tracking parameters are removed, and no redirect is followed. Personalized parameters are not stored in reports. Raw messages are not persisted: `gmail.json` contains only sanitized vacancy records. The optional offline fixtures are synthetic. Keep any raw debugging local, explicit, and ignored by Git.
+
+Gmail and Drive use must remain within the applicable free Google Workspace Standard Tier. Billing configuration has not been independently verified. This project does not enable paid services, billing, usage tiers, extra credits, LLM APIs, hosting, or paid dependencies. Quota or billing-related errors stop collection. No cost-incurring capability may be added without explicit user approval.
+
+GWS can depend on an interactive login session, NVM PATH initialization, and an unlocked system keyring. Unattended operation may therefore need a stable executable path and deliberate keyring availability; Job Radar does not change authentication or silently initiate login.
 
 `--plan` and `--dry-run` use zero API requests. Live runs use at most 8 Brave requests and 3 Himalayas requests by default. One Brave query is sent per request, with a 15-second timeout and no retries or pagination. A Brave request is estimated as one API credit; actual billing must be confirmed in the provider dashboard. Himalayas uses the working POC v1 parameter shape: `q`, `country=ID`, `sort=recent`, and `page=1`. Seniority and employment filters are applied locally; this avoids unsupported/invalid filter combinations. Its docs list `Entry-level` and `Mid-level` values, not `Junior`, and `country` takes one value per request. Himalayas `pubDate` is last updated, not posting date. See the [official API reference](https://himalayas.app/docs/remote-jobs-api).
 

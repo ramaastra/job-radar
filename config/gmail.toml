@@ -1,0 +1,8 @@
+[gmail]
+enabled_by_default = false
+label_name = "Job Radar"
+lookback_days = 7
+max_messages = 30
+max_requests = 40
+exclude_spam_trash = true
+persist_raw_messages = false

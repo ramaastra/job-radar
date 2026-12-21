@@ -22,3 +22,14 @@
 - Direct ATS discovery is opt-in (`--ats` to add it to normal discovery, or `--ats-only` to avoid Brave/Himalayas requests). Its total request limit defaults to 10 and includes documented Lever pages. Planning and replay remain offline.
 - Use only Greenhouse Job Board API and Lever Postings API for live aggregation. Ashby states it does not support tools aggregating public Job Postings API postings; keep Ashby network access disabled and use its adapter only for offline fixtures unless terms change or permission is obtained.
 - Preserve provider raw responses separately. Do not infer remote country eligibility from a remote flag or a company’s headquarters. Keep provider posting and update timestamp semantics distinct.
+
+## POC v4 Gmail discovery and cost controls
+
+- Gmail discovery is opt-in (`--gmail` or `--gmail-only`) and uses the installed Google Workspace CLI (GWS) through a bounded Python subprocess. Never invoke live GWS during ordinary tests or offline replay.
+- Permit only `gmail users labels list`, `gmail users messages list`, and `gmail users messages get` in application code. The existing `gmail.modify` OAuth scope is broader than these application restrictions; this allowlist is not an OAuth security boundary.
+- Default Gmail label is `Job Radar`, lookback is seven days, maximum is 30 messages, and maximum explicit GWS invocations is 40 per run. Count label resolution, each page, and each message get. Do not use `--page-all`, retry, or claim exact underlying HTTP counts.
+- Gmail/Drive must remain within the applicable free Google Workspace Standard Tier. Do not assume billing configuration is independently verified. Never enable paid services, billing, API tiers, credits, LLMs, hosting, or paid dependencies without explicit user approval. Stop on quota exhaustion or billing related errors.
+- No sending, deleting, archiving, marking read, modifying labels, or managing filters. Never fetch vacancy URLs, render active HTML, load remote images, or download attachments.
+- Do not persist raw email by default. Keep generated output ignored. Optional raw debugging must be explicit, local, and ignored. Never expose message bodies, email addresses, credentials, or personalized tracking tokens in reports or diagnostics.
+- Offline Gmail fixtures must be synthetic and sanitized. Unknown templates remain unsupported; only sample evidenced senders/templates may be described as supported.
+- GWS may require an interactive user session and PATH/keyring setup. Unattended use must account for executable PATH and keyring unlock; do not initiate interactive authentication automatically or change credentials/scopes.
