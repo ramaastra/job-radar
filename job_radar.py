@@ -707,6 +707,8 @@ def process(raw, discovered, sources=None, profile=None):
         job["salary"]=item.get("salary")
         job["parsing_limitations"]=item.get("parsing_limitations",[])
         job["gmail_card_validated"]=True
+        if item.get("source_observation_id"):
+            job["source_observation_id"]=item["source_observation_id"]
         safe_company=job.get("company")
         safe_location=job.get("location")
         job["manual_search_hint"]="Search " + " ".join(x for x in (job.get("title"),f"at {safe_company}" if safe_company else None,f"in {safe_location}" if safe_location else None,platform) if x)
@@ -991,6 +993,8 @@ def _print_history(rows):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live",action="store_true",help="Authorize live source collection for this invocation")
+    parser.add_argument("--offline",action="store_true",help="Prohibit live collection; use replay, fixtures, planning, or dry-run")
     parser.add_argument("--dry-run",action="store_true",help="Write empty outputs without network requests")
     parser.add_argument("--plan",action="store_true",help="Print planned Brave queries without requests")
     parser.add_argument("--replay",type=Path,metavar="INPUT_DIR",help="Reprocess saved brave.json and himalayas.json offline")
@@ -1028,11 +1032,39 @@ def main(argv=None):
     try:
         db_command=sum(bool(x) for x in (args.db_init,args.db_status,args.history))
         discovery_flags=(args.dry_run,args.plan,args.plan_ats,args.plan_gmail,args.list_companies,args.ats,args.ats_only,args.gmail,args.gmail_only,args.replay is not None,args.gmail_fixtures is not None,args.ats_fixtures is not None)
+        if args.live and args.offline: raise ValueError("--live and --offline cannot be combined")
+        if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
+        if args.live and args.replay: raise ValueError("--live and --replay cannot be combined")
+        if args.live and (args.gmail_fixtures or args.ats_fixtures): raise ValueError("Fixture inputs are offline only")
+        if (args.gmail_fixtures or args.ats_fixtures) and not args.replay:
+            raise ValueError("Fixture inputs require --replay INPUT_DIR; they never authorize live collection")
+        if args.replay:
+            if not args.replay.is_dir(): raise ValueError("Replay input path must be an existing directory")
+            missing=[name for name in ("brave.json","himalayas.json") if not (args.replay/name).is_file()]
+            if missing: raise ValueError("Replay input is missing " + ", ".join(missing))
+            if args.gmail_fixtures and not args.gmail_fixtures.is_dir(): raise ValueError("--gmail-fixtures must point to an existing directory")
+            if args.ats_fixtures and not args.ats_fixtures.is_dir(): raise ValueError("--ats-fixtures must point to an existing directory")
+        if args.live and (args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies):
+            raise ValueError("--live cannot be combined with planning, listing, or dry-run commands")
+        safe_mode = bool(args.replay or args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or db_command)
+        if args.offline and (args.gmail or args.gmail_only or args.ats or args.ats_only):
+            raise ValueError("Offline mode cannot select live Gmail, ATS, or discovery collection; use --replay for fixtures")
+        if not args.live and not args.offline and not (args.replay or args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or db_command):
+            if not any((args.ats,args.ats_only,args.gmail,args.gmail_only,args.gmail_fixtures,args.ats_fixtures,args.persist,args.db_path,args.source)):
+                parser.print_help()
+                print("\nLive source collection requires explicit --live authorization. Use --offline --replay INPUT_DIR for saved data.")
+                return 0
+            raise ValueError("Live source collection requires --live; offline fixtures require --replay INPUT_DIR")
+        if not args.live and not args.offline and not safe_mode and any((args.ats,args.ats_only,args.gmail,args.gmail_only,args.gmail_fixtures,args.ats_fixtures)):
+            raise ValueError("Source collection requires --live; fixtures require --offline --replay INPUT_DIR")
+        if args.offline and not (args.replay or args.dry_run or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or db_command):
+            raise ValueError("--offline requires --replay, planning, listing, or --dry-run")
+        if args.replay and not (args.offline or not args.live):
+            raise ValueError("Replay mode is offline and cannot be authorized with --live")
         if db_command>1: raise ValueError("Choose only one database-only command: --db-init, --db-status, or --history")
         if args.db_path and not (db_command or args.persist): raise ValueError("--db-path requires --persist, --db-init, --db-status, or --history")
-        if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
         if db_command:
-            if args.persist or any(discovery_flags): raise ValueError("Database-only commands cannot be combined with discovery or --persist options")
+            if args.live or args.persist or any(discovery_flags): raise ValueError("Database-only commands cannot be combined with discovery or --live/--persist options")
             import job_radar_db as db
             path=args.db_path or db.DEFAULT_DB_PATH
             if args.db_init:

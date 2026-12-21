@@ -34,6 +34,42 @@ def test_mime_decode_nested_and_malformed():
     with pytest.raises(ValueError): gmail.decode_body("?")
 
 
+def test_gmail_source_observation_identity_is_local_stable_and_card_specific():
+    message=sample("linkedin-alert.json")
+    message["id"]="synthetic-stable-message-id"
+    first=gmail.parse_message(message)["vacancies"]
+    second=gmail.parse_message(message)["vacancies"]
+    keys=[item.get("source_observation_id") for item in first]
+    assert keys and all(keys)
+    assert keys==[item.get("source_observation_id") for item in second]
+    assert len(keys)==len(set(keys))
+    assert all(len(key)==64 and key.isalnum() for key in keys)
+    assert "synthetic-stable-message-id" not in json.dumps(first)
+
+
+def test_same_title_in_different_messages_has_distinct_observation_identity():
+    first=sample("linkedin-alert.json")
+    first["id"]="synthetic-message-one"
+    second={**first,"id":"synthetic-message-two"}
+    left=gmail.parse_message(first)["vacancies"]
+    right=gmail.parse_message(second)["vacancies"]
+    assert [item["title"] for item in left]==[item["title"] for item in right]
+    assert {item["source_observation_id"] for item in left}.isdisjoint({item["source_observation_id"] for item in right})
+
+
+def test_opaque_incomplete_gmail_card_has_stable_observation_key():
+    message=sample("opaque-incomplete.json")
+    first=gmail.parse_message(message)
+    second=gmail.parse_message(message)
+    assert first["status"]=="parsed" and len(first["vacancies"])==1
+    card=first["vacancies"][0]
+    assert card["original_job_url"] is None
+    assert card["unresolved_url_reason"]=="opaque_tracking_url"
+    assert card["location"] is None
+    assert card["company"]=="Synthetic Labs"
+    assert card["source_observation_id"]==second["vacancies"][0]["source_observation_id"]
+
+
 def test_jobstreet_shared_sender_requires_alert_subject():
     parsed = gmail.parse_message(sample("jobstreet-notification.json"))
     assert parsed["status"] == "ignored" and parsed["reason"] == "sender shared with non-alert mail"
@@ -256,7 +292,8 @@ def test_cli_collection_modes_initialize_metadata_and_isolate_sources(tmp_path,m
         "combined":["--ats","--gmail"],
         "replay":["--replay",str(inp)],
     }[mode]
-    result=jr.main([*argv,"--output-dir",str(out)])
+    authorization=[] if mode=="replay" else ["--live"]
+    result=jr.main([*authorization,*argv,"--output-dir",str(out)])
     assert (out/"report.md").exists() and (out/"jobs.json").exists()
     report=(out/"report.md").read_text()
     assert "Vacancy dispositions accounted for:" in report
@@ -337,7 +374,7 @@ def test_gmail_only_has_zero_non_gmail_budgets_and_no_optional_ats_metadata_cras
     monkeypatch.setattr(jr,"collect_with_ats",lambda *a,**k: (_ for _ in ()).throw(AssertionError("ATS called")))
     monkeypatch.setattr(gmail,"collect_gmail",lambda **kw: ([],{"request_budget":kw["request_budget"],"api_invocations":1,"messages_listed":0,"messages_retrieved":0,"messages_parsed":0,"ignored":0,"unsupported":0,"errors":[],"by_platform":{},"unresolved_links":0}))
     out=tmp_path/"gmail-only"
-    assert jr.main(["--gmail-only","--max-gmail-messages","5","--max-gmail-requests","7","--output-dir",str(out)])==0
+    assert jr.main(["--live","--gmail-only","--max-gmail-messages","5","--max-gmail-requests","7","--output-dir",str(out)])==0
     text=(out/"report.md").read_text()
     assert "- Requests made this run: Brave 0, Himalayas 0, Gmail 1" in text
     assert "## Direct ATS coverage" in text and "- Direct ATS discovery enabled this run: no" in text

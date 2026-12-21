@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import hashlib
 from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -392,6 +393,28 @@ def parse_message(message):
             reason="opaque_tracking_url" if platform=="jobstreet" and any(h.endswith("jobstreet.com") for h in hosts) or platform.startswith("indeed") and any(h.startswith("cts.") for h in hosts) else "no_supported_stable_vacancy_link"
         manual="Search {title}{company}{location} on {platform}".format(title=card["title"],company=f" at {company}" if company else "",location=f" in {location}" if location else "",platform=platform.replace("_"," "))
         out.append({"title":card["title"],"company":company,"company_validated":company_validated,"location":location,"location_validated":location_validated,"work_arrangement":arrangement,"employment_type":employment,"salary":salary,"description":description,"posting_date":posting_date,"email_received_at":received,"vacancy_id":card.get("vacancy_id"),"original_job_url":card.get("url"),"discovery_channel":"gmail","originating_platform":platform,"gmail_card_validated":True,"manual_search_hint":manual,"unresolved_url_reason":reason,"parsing_limitations":limitations,"source_ids":[f"gmail:{platform}"]})
+    # Hash the message ID and a stable card key locally. The raw Gmail message ID
+    # and MIME body never leave this function. Mutable card positions are not keys.
+    message_id=message.get("id")
+    if isinstance(message_id,str) and message_id:
+        card_keys=[]
+        for item in out:
+            if item.get("vacancy_id"):
+                identity=["vacancy-id",str(item["vacancy_id"])]
+            elif item.get("original_job_url"):
+                identity=["vacancy-url",item["original_job_url"]]
+            elif item.get("company_validated") and item.get("location_validated"):
+                identity=["title-employer-location",*(" ".join(str(item.get(key) or "").casefold().split()) for key in ("title","company","location"))]
+            elif len((item.get("description") or "").strip())>=80:
+                identity=["title-description",*(" ".join(str(item.get(key) or "").casefold().split()) for key in ("title","description"))]
+            else:
+                identity=None
+            card_keys.append(json.dumps(identity,ensure_ascii=False,separators=(",",":"),sort_keys=True) if identity else None)
+        repeated={key for key in card_keys if key and card_keys.count(key)>1}
+        for item,key in zip(out,card_keys):
+            if key and key not in repeated:
+                digest=hashlib.sha256(json.dumps(["gmail-observation-v1",platform,message_id,key],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+                item["source_observation_id"]=digest
     return {"status":"parsed","platform":platform,"vacancies":out,"candidate_cards_detected":detected,"genuine_vacancies_extracted":len(out),"non_vacancy_elements_rejected":rejected}
 
 

@@ -1,6 +1,8 @@
 import httpx
 import job_radar as jr
 import json
+import socket
+import subprocess
 import pytest
 
 
@@ -345,6 +347,48 @@ def test_explicit_source_disabled_source_and_plan_are_offline(monkeypatch,capsys
     assert jr.main(['--plan','--source','kalibrr'])==0
     out=capsys.readouterr().out
     assert 'config/sources.toml' in out and 'config/candidate.toml' in out and 'site:kalibrr.id' in out
+
+
+def test_bare_invocation_only_shows_live_authorization_guidance(monkeypatch,capsys):
+    monkeypatch.setattr(jr,"collect",lambda *a,**k: (_ for _ in ()).throw(AssertionError("collector invoked")))
+    monkeypatch.setattr(jr,"collect_with_ats",lambda *a,**k: (_ for _ in ()).throw(AssertionError("ATS invoked")))
+    assert jr.main([])==0
+    assert "requires explicit --live" in capsys.readouterr().out
+
+
+def test_test_suite_network_and_gws_tripwires_are_active():
+    with pytest.raises(AssertionError,match="outbound network"):
+        socket.socket.connect(object(),("127.0.0.1",1))
+    with pytest.raises(AssertionError,match="GWS subprocess"):
+        subprocess.run(["gws","gmail","users","labels","list"])
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--live","--offline"],
+    ["--live","--replay","missing"],
+    ["--gmail-fixtures","missing"],
+    ["--ats-fixtures","missing"],
+    ["--offline","--gmail-only"],
+])
+def test_invalid_execution_modes_fail_before_collectors(arguments,monkeypatch):
+    def no_collect(*args,**kwargs):
+        raise AssertionError("invalid invocation reached a collector")
+    monkeypatch.setattr(jr,"collect",no_collect)
+    monkeypatch.setattr(jr,"collect_with_ats",no_collect)
+    with pytest.raises(SystemExit): jr.main(arguments)
+
+
+def test_missing_replay_input_fails_before_collectors(tmp_path,monkeypatch):
+    def no_collect(*args,**kwargs):
+        raise AssertionError("invalid replay reached a collector")
+    monkeypatch.setattr(jr,"collect",no_collect)
+    source=tmp_path/"missing"
+    with pytest.raises(SystemExit): jr.main(["--offline","--replay",str(source)])
+
+
+def test_fixture_paths_require_replay_even_with_offline_flag(tmp_path,monkeypatch):
+    monkeypatch.setattr(jr,"collect",lambda *a,**k: (_ for _ in ()).throw(AssertionError("collector invoked")))
+    with pytest.raises(SystemExit): jr.main(["--offline","--gmail-fixtures",str(tmp_path)])
 
 
 def test_source_classification_uses_verified_patterns_and_url_provenance():

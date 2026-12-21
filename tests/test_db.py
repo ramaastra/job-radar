@@ -19,9 +19,9 @@ def start(path, when="2026-01-01T00:00:00+00:00", mode="offline replay"):
     return db.begin_run(path, mode=mode, started_at=when, output_directory="/tmp/jr-test")
 
 
-def persist(path, rows, *, errors=(), when="2026-01-01T00:01:00+00:00", requests=None):
-    run_id = start(path, when)
-    return db.persist_run(path, run_id, rows, completed_at=when, mode="offline replay",
+def persist(path, rows, *, errors=(), when="2026-01-01T00:01:00+00:00", requests=None, mode="offline replay"):
+    run_id = start(path, when, mode=mode)
+    return db.persist_run(path, run_id, rows, completed_at=when, mode=mode,
                           metrics={"requests": requests or {"brave": 0, "himalayas": 0, "ats": 0, "gmail": 0}, "raw_counts": {"brave": len(rows)}},
                           errors=errors, output_directory="/tmp/jr-test")
 
@@ -162,12 +162,12 @@ def test_conflicting_stable_id_and_url_evidence_retains_separate_record(tmp_path
 def test_fallback_requires_identifying_description_and_context(tmp_path):
     path = make_db(tmp_path)
     no_description = job(source="gmail:linkedin", discovery_channel="gmail", originating_platform="linkedin", external=None, description=None, url=None)
-    first = persist(path, [no_description])
-    second = persist(path, [no_description], when="2026-01-02T00:01:00+00:00")
+    first = persist(path, [no_description], mode="live")
+    second = persist(path, [no_description], when="2026-01-02T00:01:00+00:00", mode="live")
     assert first["new"] == 1 and second["new"] == 1
     detailed = job(source="gmail:linkedin", discovery_channel="gmail", originating_platform="linkedin", external=None, description="A detailed synthetic job description with stable responsibilities, listed tools, reporting lines, and deliverables across multiple teams.", url=None)
-    third = persist(path, [detailed], when="2026-01-03T00:01:00+00:00")
-    fourth = persist(path, [detailed], when="2026-01-04T00:01:00+00:00")
+    third = persist(path, [detailed], when="2026-01-03T00:01:00+00:00", mode="live")
+    fourth = persist(path, [detailed], when="2026-01-04T00:01:00+00:00", mode="live")
     assert third["new"] == 1 and fourth["unchanged"] == 1
     other_platform={**detailed,"source":["gmail:indeed_digest"],"source_ids":["gmail:indeed_digest"],"originating_platform":"indeed_digest"}
     fifth=persist(path,[other_platform],when="2026-01-05T00:01:00+00:00")
@@ -351,4 +351,50 @@ def test_replay_with_gmail_fixtures_persists_without_gws(tmp_path,monkeypatch):
     import job_radar_gmail as gmail
     monkeypatch.setattr(gmail,"gws_call",lambda *a,**k: (_ for _ in ()).throw(AssertionError("GWS invoked")))
     assert jr.main(["--replay",str(source),"--gmail-fixtures",str(fixture_dir),"--persist","--db-path",str(database),"--output-dir",str(tmp_path/"out")])==0
+
+
+def test_gmail_source_observation_is_idempotent_without_vacancy_identity(tmp_path):
+    database=tmp_path/"observations.sqlite3"
+    db.initialize(database)
+    first={"title":"Backend Developer","company":None,"location":None,"description":None,
+           "original_job_url":None,"vacancy_id":None,"discovery_channel":"gmail",
+           "originating_platform":"jobstreet","gmail_card_validated":True,
+           "source_ids":["gmail:jobstreet"],"source_observation_id":"a"*64,
+           "vacancy_status":"potential vacancy requiring verification",
+           "recommendation_category":"Requires verification"}
+    one=persist(database,[first],mode="live")
+    two=persist(database,[first],mode="live")
+    assert one["new"]==1
+    assert two["unchanged"]==1 and two["new"]==0
+    assert one["outcomes"][0]["vacancy_id"]==two["outcomes"][0]["vacancy_id"]
+
+
+def test_distinct_gmail_observations_do_not_merge_on_title_alone(tmp_path):
+    database=tmp_path/"observations.sqlite3"
+    db.initialize(database)
+    base={"title":"Backend Developer","company":None,"location":None,"description":None,
+          "original_job_url":None,"vacancy_id":None,"discovery_channel":"gmail",
+          "originating_platform":"jobstreet","gmail_card_validated":True,
+          "source_ids":["gmail:jobstreet"],"vacancy_status":"individual vacancy",
+          "recommendation_category":"Requires verification"}
+    first={**base,"source_observation_id":"b"*64}
+    second={**base,"source_observation_id":"c"*64}
+    result=persist(database,[first,second],mode="live")
+    assert result["new"]==2
+    assert len({item["vacancy_id"] for item in result["outcomes"]})==2
+
+
+def test_identical_sanitized_replay_uses_replay_only_identity(tmp_path):
+    database=tmp_path/"observations.sqlite3"
+    db.initialize(database)
+    record=job(title="Unresolved Synthetic Engineer",external=None,url=None,description=None)
+    first=persist(database,[record],mode="offline replay")
+    second=persist(database,[record],mode="offline replay")
+    assert first["new"]==1 and second["unchanged"]==1
+    connection=db.connect(database,create=False)
+    try:
+        namespaces={row[0] for row in connection.execute("SELECT identity_namespace FROM vacancy_sources")}
+    finally: connection.close()
+    assert "observation:offline-replay:v1" in namespaces
+    assert not any(namespace.startswith("gmail:") for namespace in namespaces)
     assert db.status(database)["vacancies"]>=1

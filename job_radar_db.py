@@ -317,11 +317,20 @@ def _fallback_identities(job, record):
     return [("fallback", f"fallback:{context}", identity) for context in contexts]
 
 
-def _all_identities(job, record):
+def _all_identities(job, record, *, mode="live"):
     sources = _sources(job, record)
     identities = [(source, "source", source) for source in sources]
     identities.extend(_strong_identities(job, record))
     identities.extend(_fallback_identities(job, record))
+    observation_id = job.get("source_observation_id")
+    platform = job.get("originating_platform")
+    if job.get("discovery_channel") == "gmail" and platform and isinstance(observation_id, str) and re.fullmatch(r"[0-9a-f]{64}", observation_id):
+        identities.append((f"gmail-observation:{platform}", f"observation:gmail:{platform}", observation_id))
+    elif "replay" in mode.casefold():
+        # Stable across identical sanitized replays, strictly namespaced away
+        # from source/ATS/Gmail identities. It is never a live vacancy ID.
+        replay_digest = hashlib.sha256(_json(["replay-observation-v1", sources, record]).encode()).hexdigest()
+        identities.append(("offline-replay", "observation:offline-replay:v1", replay_digest))
     unique, seen = [], set()
     for identity in identities:
         if identity not in seen:
@@ -383,7 +392,7 @@ def persist_run(path, run_id, jobs, *, completed_at, mode, metrics, errors, outp
                 conflicts.append({"index": index, "reason": "record has no usable title; skipped"})
                 continue
             digest = content_hash(incoming)
-            identities = _all_identities(job, incoming)
+            identities = _all_identities(job, incoming, mode=mode)
             matches = _identity_matches(connection, identities)
             external_matches = {vid for (_, namespace, _), vid in matches.items() if namespace not in {"source", "url"} and not namespace.startswith("fallback:")}
             url_matches = {vid for (_, namespace, _), vid in matches.items() if namespace == "url"}
@@ -393,7 +402,7 @@ def persist_run(path, run_id, jobs, *, completed_at, mode, metrics, errors, outp
             if len(all_matches) == 1:
                 matched_candidate = next(iter(all_matches))
                 for source, namespace, external_id in identities:
-                    if namespace in {"source", "url"} or namespace.startswith("fallback:"):
+                    if namespace in {"source", "url"} or namespace.startswith(("fallback:", "observation:")):
                         continue
                     attached = connection.execute("SELECT external_id FROM vacancy_sources WHERE vacancy_id=? AND identity_namespace=? AND external_id IS NOT NULL", (matched_candidate, namespace)).fetchall()
                     if attached and external_id not in {row["external_id"] for row in attached}:

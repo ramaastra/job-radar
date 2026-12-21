@@ -23,13 +23,13 @@ Create `.env` with `BRAVE_API_KEY=your_key` for live search. Do not share or com
 job-radar --plan                              # print plan; no requests
 job-radar --plan --source kalibrr             # plan one enabled source
 job-radar --dry-run                           # write empty outputs; no requests
-job-radar --max-brave-requests 8              # live discovery (requires Brave key)
-job-radar --source kalibrr                   # live source-specific Brave search
-job-radar --replay output --output-dir replay # offline reprocess raw Brave/Himalayas JSON
+job-radar --live --max-brave-requests 8       # live discovery (requires Brave key)
+job-radar --live --source kalibrr             # live source-specific Brave search
+job-radar --offline --replay output --output-dir replay # offline reprocess saved JSON
 job-radar --plan-gmail                       # describe Gmail operations; no GWS invocation
-job-radar --gmail-only --max-gmail-messages 5 # opt in to bounded Gmail-only live collection
-job-radar --gmail                            # add Gmail to ordinary live discovery
-job-radar --replay output/poc-v3.1-live --gmail-fixtures tests/fixtures/gmail --output-dir output/v4-offline
+job-radar --live --gmail-only --max-gmail-messages 5 # authorize bounded Gmail-only collection
+job-radar --live --gmail                     # add Gmail to live discovery
+job-radar --offline --replay output/poc-v3.1-live --gmail-fixtures tests/fixtures/gmail --output-dir output/v4-offline
 pytest
 ```
 
@@ -50,7 +50,7 @@ Employer completeness requires a value accepted by the conservative employer val
 The saved v4 live directory can be replayed offline for downstream analysis:
 
 ```sh
-job-radar --replay output/v4-live-5-final --output-dir output/v4-live-5-refined-replay
+job-radar --offline --replay output/v4-live-5-final --output-dir output/v4-live-5-refined-replay
 ```
 
 This input contains sanitized extracted Gmail records, not the original five message bodies. Its replay reports MIME card counts as unavailable and does not claim to reproduce the live extraction stage.
@@ -60,11 +60,11 @@ Offline validation uses the original local samples only for aggregate parser met
 ```sh
 pytest -q
 cd /tmp && python -c 'import job_radar_gmail; print("Gmail adapter import OK")'
-job-radar --replay output/v4.1-live-5-review --output-dir /tmp/job-radar-v42-live-artifact
+job-radar --offline --replay output/v4.1-live-5-review --output-dir /tmp/job-radar-v42-live-artifact
 python -c 'from pathlib import Path; p=Path("/tmp/job-radar-empty"); p.mkdir(exist_ok=True); (p/"brave.json").write_text("[]\n"); (p/"himalayas.json").write_text("[]\n")'
-job-radar --replay /tmp/job-radar-empty --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-fixtures
-job-radar --replay output/poc-v3.1-v2.1-regression --output-dir /tmp/job-radar-v42-v31
-job-radar --replay output/poc-v3.1-v2.1-regression --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-combined
+job-radar --offline --replay /tmp/job-radar-empty --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-fixtures
+job-radar --offline --replay output/poc-v3.1-v2.1-regression --output-dir /tmp/job-radar-v42-v31
+job-radar --offline --replay output/poc-v3.1-v2.1-regression --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-combined
 ```
 
 URLs are only decoded locally. Only HTTP(S) URLs on the matching recruitment platform are accepted, common tracking parameters are removed, and no redirect is followed. Personalized parameters are not stored in reports. Raw messages are not persisted: `gmail.json` contains only sanitized vacancy records. The optional offline fixtures are synthetic. Keep any raw debugging local, explicit, and ignored by Git.
@@ -105,7 +105,7 @@ URL normalization removes known tracking parameters but retains job-identifying 
 Reprocess the saved POC v2.1 responses without network access:
 
 ```sh
-job-radar --replay output/poc-v2.1-live --output-dir output/poc-v2.3-replay
+job-radar --offline --replay output/poc-v2.1-live --output-dir output/poc-v2.3-replay
 ```
 
 The replay reads only `brave.json` and `himalayas.json`, writes refreshed raw copies plus `jobs.json` and `report.md` to the output directory, and leaves the inputs unchanged. POC v2.3 produced 65 unique records, including 44 individual vacancies, 2 potential vacancies, 7 relevant vacancies, 32 excluded vacancies, 6 discovery/profile leads, and 13 non-vacancy results. It made zero requests; the source table separately reports the 8 Brave and 3 Himalayas query batches represented in the historical inputs. v2.2 classified 65 unique records as 36 Excluded, 27 requiring verification, and 2 Stretch; v2.1 reported 67 unique records, 36 recommendations, 25 requiring verification, and 6 exclusions. v2.3 retains five named regression opportunities for assessment without hardcoding employer names or forcing a recommendation category. These counts describe the saved dataset only and are not a target.
@@ -135,9 +135,9 @@ job-radar --list-companies
 job-radar --plan-ats
 job-radar --plan-ats --ats-provider greenhouse
 job-radar --plan-ats --company xendit
-job-radar --ats --max-ats-requests 10
-job-radar --ats-only --ats-provider lever --company nium-lever --max-ats-requests 1
-job-radar --replay output/poc-v2.1-live --ats-fixtures tests/fixtures/ats --output-dir output/poc-v3-combined-replay
+job-radar --live --ats --max-ats-requests 10
+job-radar --live --ats-only --ats-provider lever --company nium-lever --max-ats-requests 1
+job-radar --offline --replay output/poc-v2.1-live --ats-fixtures tests/fixtures/ats --output-dir output/poc-v3-combined-replay
 ```
 
 `--plan-ats`, `--list-companies`, `--plan`, `--dry-run`, and `--replay` make zero API requests. Offline fixtures are synthetic and do not verify live connectivity. `--plan-ats --ats-provider ashby` explains the restriction; actual Ashby discovery selection is rejected before requests.
@@ -155,6 +155,23 @@ Enabled discovery consists of Brave web search over prioritized Indonesian job p
 - Greenhouse and Lever omit some location restrictions and dates. Ashby aggregation is blocked by its published integration guidance.
 - Costs and request counts are estimates; inspect provider usage dashboards.
 
+## MVP v1.1 execution safety
+
+Live discovery now requires explicit `--live` authorization. A bare invocation prints usage and makes no requests. `--offline` prohibits live collection; `--live` and `--offline` conflict, as do `--live` and `--replay`. Planning, listing, help, and dry-run remain request-free. Fixture directories are accepted only with a valid `--replay INPUT_DIR`; fixture arguments alone are rejected before any collector can run. Replay paths and required input files are validated before configuration loading or collection. Database-only commands never invoke collectors.
+
+```sh
+job-radar --offline --replay output/poc-v3.1-v2.1-regression --output-dir output/replay
+job-radar --offline --replay output/poc-v3.1-v2.1-regression \
+  --gmail-fixtures tests/fixtures/gmail --output-dir output/gmail-fixture-replay
+job-radar --live --gmail-only --persist
+job-radar --live --ats-only --persist
+job-radar --live
+```
+
+Use the active Conda environment executable to avoid stale user-level launchers. In this installation, the validated paths are `<local-path>/miniconda3/envs/job-radar/bin/python` and `<local-path>/miniconda3/envs/job-radar/bin/job-radar`. If packaging changes require an editable reinstall, use `python -m pip install -e . --no-deps --no-index --no-build-isolation` from that environment.
+
+The pytest suite installs application-level tripwires that reject socket connection attempts and GWS subprocess execution unless transports or subprocess runners are mocked. These guards catch common accidental calls inside the test process, but they are not operating-system network isolation and cannot prevent every native extension, child process, or external tool from using a network stack. HTTP client tests continue to use `httpx.MockTransport`.
+
 ## MVP v1 local vacancy history
 
 The accepted discovery POC supports bounded Brave Search, Himalayas, opt-in Greenhouse/Lever board requests, and opt-in read-only Gmail alerts through GWS. It normalizes, deduplicates, classifies, scores, and reports locally. Known limits include incomplete snippets and alert fields, finite deterministic language/location parsing, opaque Gmail tracking links that cannot be safely decoded, and no way to replay MIME extraction from the sanitized v4.1 live artifact. Ashby network aggregation remains disabled by provider guidance. These limits are preserved; MVP v1 adds local history only.
@@ -165,22 +182,24 @@ SQLite persistence uses the Python standard library. The schema is version 1 and
 job-radar --db-init
 job-radar --db-status
 job-radar --history --history-limit 10
-job-radar --gmail-only --persist
-job-radar --ats-only --persist
+job-radar --live --gmail-only --persist
+job-radar --live --ats-only --persist
 ```
 
 Each persisted run is first recorded as running, then its vacancy/source/observation changes and final run metrics commit in one transaction. An unfinished run is displayed as interrupted; partial collection errors persist successful observations and mark the run partial. A failed persistence transaction is rolled back, the run is marked failed when possible, generated JSON/Markdown remain available, and the command returns nonzero.
 
-Identity matching prefers an exact external ID scoped to the source platform, ATS provider, and board; then an exact sanitized canonical vacancy URL; then an exact fingerprint requiring title, employer, location, a description of at least 80 characters, and compatible source context. The fallback is intentionally strict: opaque-link records without enough stable evidence may remain separate across runs. This can retain duplicates, but avoids merging unrelated vacancies because their titles or employers look alike. Conflicting strong identities are retained separately and reported.
+Identity matching prefers an exact external ID scoped to the source platform, ATS provider, and board; then an exact sanitized canonical vacancy URL; then an exact fingerprint requiring title, employer, location, a description of at least 80 characters, and compatible source context. The fallback is intentionally strict: opaque-link records without enough stable evidence may remain separate across live runs. This can retain duplicates, but avoids merging unrelated vacancies because their titles or employers look alike. Conflicting strong identities are retained separately and reported.
 
-Content hashes include vacancy facts such as title, validated employer/location, canonical URL, posting date, description, salary, employment type, arrangement, seniority, department, and team. Discovery timestamps, run IDs, source/provenance changes, scores, candidate evidence, and eligibility/classification logic are excluded. Missing values never erase known values. Conflicting employer, location, or canonical URL values preserve the prior value and produce a conflict; other nonempty content fields can update. A shorter replacement description is ignored. Missing vacancies are never marked closed.
+Gmail source-observation identity is separate from vacancy identity. When a live message has a stable Gmail message ID and a card key (stable vacancy ID, verified URL, or sufficiently supported card fields), Job Radar stores a SHA-256 digest scoped to platform and message; it does not store the raw message ID. Card position alone is never used. Different emails remain distinct source observations and are not merged by title alone. A sanitized `gmail.json` artifact lacks the original message ID, so it cannot prove live Gmail observation identity. Identical offline replay records receive a replay-only namespaced digest, which makes repeated replay idempotent without representing a production or live Gmail identity. Records with indistinguishable evidence remain conservatively separate.
+
+Content hashes include vacancy facts such as title, validated employer/location, canonical URL, posting date, description, salary, employment type, arrangement, seniority, department, and team. Discovery timestamps, run IDs, source/provenance changes, source-observation hashes, scores, candidate evidence, and eligibility/classification logic are excluded. Missing values never erase known values. Conflicting employer, location, or canonical URL values preserve the prior value and produce a conflict; other nonempty content fields can update. A shorter replacement description is ignored. Missing vacancies are never marked closed. MVP v1.1 reused the existing schema version 1 identity columns and required no migration.
 
 The database stores sanitized vacancy facts, source identities, per-run observations/disposition, request metrics, and collection errors. It does not store raw Gmail MIME, email receipt metadata, candidate preference snapshots, matched candidate evidence, or credentials. Tracking parameters and unrecognized URL query parameters are removed before storage; only known vacancy ID query keys are retained. Local database files and SQLite sidecars/backups are ignored by Git. Keep backups local and protected, and make them while Job Radar is stopped. Do not place the database in a cloud-synced folder.
 
 Historical replay is nonpersistent by default. To test persistence, specify an isolated non-production path:
 
 ```sh
-job-radar --replay output/v4.1-live-5-review --persist \
+job-radar --offline --replay output/v4.1-live-5-review --persist \
   --db-path /tmp/job-radar-mvp-validation/history.sqlite3 \
   --output-dir /tmp/job-radar-mvp-validation/replay-a
 job-radar --db-status --db-path /tmp/job-radar-mvp-validation/history.sqlite3

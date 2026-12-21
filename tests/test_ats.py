@@ -259,7 +259,7 @@ def test_company_specific_live_cli_plan_is_used_by_mocked_collection(tmp_path,mo
     planned=ats.plan_ats(ats.load_companies(jr.ROOT/"config"/"companies.toml"),1,provider,board)
     assert len(planned)==1 and planned[0]["company"]["id"]==board
     output=tmp_path/f"{mode[2:]}-{provider}"
-    result=jr.main([mode,"--ats-provider",provider,"--company",board,"--max-ats-requests","1","--output-dir",str(output)])
+    result=jr.main(["--live",mode,"--ats-provider",provider,"--company",board,"--max-ats-requests","1","--output-dir",str(output)])
     direct_calls=[call for call in calls if call.url.host==host]
     assert result==0 and len(direct_calls)==1
     assert direct_calls[0].url.path==path
@@ -291,7 +291,7 @@ def test_ashby_cli_selection_reports_restriction_without_network(monkeypatch,cap
     assert jr.main(["--plan-ats","--ats-provider","ashby"])==0
     assert "Ashby discovery is blocked" in capsys.readouterr().out
     with pytest.raises(SystemExit):
-        jr.main(["--ats-only","--ats-provider","ashby"])
+        jr.main(["--live","--ats-only","--ats-provider","ashby"])
     assert "does not support tools that aggregate" in capsys.readouterr().err
 
 

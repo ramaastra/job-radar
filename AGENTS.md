@@ -52,3 +52,16 @@
 - Insert run history as `running` before collection. Finalize only after the vacancy/source/observation transaction commits. Failed writes must roll back and preserve generated JSON/Markdown; unfinished runs remain visibly interrupted.
 - Back up only the local database, while Job Radar is stopped, using a local protected destination. Do not sync database files to cloud or commit them.
 - All persistence acceptance tests and replay runs must use temporary or explicitly isolated database paths. Do not populate the default database or run collectors during offline validation.
+
+## MVP v1.1 execution and observation identity
+
+- Live discovery requires `--live`. A bare invocation is safe and prints guidance. `--live` conflicts with `--offline`, replay, fixtures, planning, listing, and dry-run. Only `--live` may enter source collectors.
+- Replay is offline and must never fall through into collection. Validate the replay directory and required input files before source loading or collector setup. Gmail/ATS fixture arguments require `--replay`; never interpret fixture paths as live authorization.
+- Use `--offline` for replay/fixture validation. Offline selectors must not invoke Brave, Himalayas, ATS, Gmail, or GWS. Database-only commands run before collectors.
+- Run Python/tests with `<local-path>/miniconda3/envs/job-radar/bin/python` and the CLI with `<local-path>/miniconda3/envs/job-radar/bin/job-radar`; leave the stale `<local-path>/.local/bin/job-radar` installation untouched. If reinstalling is required, use only `python -m pip install -e . --no-deps --no-index --no-build-isolation`.
+- Pytest has application-level socket and GWS subprocess tripwires. They are not OS network isolation; keep test transports and collector functions mocked.
+- A Gmail source-observation identity may be persisted only as a local SHA-256 digest over the Gmail message identity, platform, and a stable vacancy/card identity. Never persist the raw Gmail message ID or MIME body. Card position alone is forbidden; when no stable card evidence exists, leave source observation identity unknown.
+- Replay-only deterministic identities must use an explicit replay namespace and never masquerade as vacancy IDs or live Gmail identities. Sanitized artifacts without original message IDs cannot establish historical Gmail source-observation identity. Do not claim repeated live Gmail identity behavior from replay-only evidence.
+- Keep vacancy identity matching conservative. A repeated message/card is the same source observation; a different email/source is a separate observation. Do not merge different emails on title similarity alone. Identical sanitized replay records may use replay-scoped identity to avoid duplicate replay accumulation without proving live-source identity.
+- The existing SQLite schema remains version 1 if changes fit existing `vacancy_sources` identity columns. Any future schema changes require a non-destructive migration and preservation of existing IDs, observations, and provenance.
+- No paid service, dependency, billing, API tier, credit, LLM, hosting, or cloud database may be introduced without explicit approval. Offline acceptance must not access the production database.
