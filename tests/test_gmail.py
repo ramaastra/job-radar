@@ -44,6 +44,40 @@ def test_url_safety_unwrap_and_tracking_removal():
     assert url == "https://id.indeed.com/viewjob?jk=abc12345&from=mail" and vid == "abc12345"
     assert gmail.safe_job_url("javascript:alert(1)", "indeed_digest") == (None, None)
     assert gmail.safe_job_url("https://evil.example/path", "linkedin") == (None, None)
+    assert gmail.safe_job_url("https://url.jobstreet.com/ss/c/u001.personalized", "jobstreet") == (None, None)
+    decoded,stable_id=gmail.safe_job_url("https://url.jobstreet.com/?url=https%3A%2F%2Fid.jobstreet.com%2Fjob%2F12345678%3Futm_source%3Demail&trackingid=private", "jobstreet")
+    assert decoded=="https://id.jobstreet.com/job/12345678" and stable_id=="12345678"
+
+
+def test_linkedin_structural_cards_reject_cta_badge_and_location_elements():
+    parsed=gmail.parse_message(sample("linkedin-structural-false-positives.json"))
+    assert parsed["candidate_cards_detected"]==2
+    assert [x["title"] for x in parsed["vacancies"]]==["Junior Backend Engineer","Full Stack Developer"]
+    assert parsed["non_vacancy_elements_rejected"]>=3
+    assert all(x["company"] and x["location"] and x["original_job_url"] for x in parsed["vacancies"])
+    assert len({x["vacancy_id"] for x in parsed["vacancies"]})==2
+    assert parsed["vacancies"][0]["salary"] is None and parsed["vacancies"][0]["posting_date"] is None
+    assert parsed["vacancies"][1]["salary"] and parsed["vacancies"][1]["employment_type"] and parsed["vacancies"][1]["posting_date"]=="2025-05-14"
+
+
+def test_unsupported_linkedin_html_does_not_fallback_to_cta_text():
+    message=sample("linkedin-alert.json")
+    htmlpart=next(x for x in message["payload"]["parts"] if x["mimeType"]=="text/html")
+    htmlpart["body"]["data"]=base64.urlsafe_b64encode(b"<html><body><a href='https://www.linkedin.com/jobs/view/1234567890/'>Apply with resume &amp; profile</a></body></html>").decode().rstrip("=")
+    parsed=gmail.parse_message(message)
+    assert parsed["status"]=="unsupported" and not parsed["vacancies"]
+
+
+def test_sample_structural_boundaries_recover_jobstreet_and_indeed_cards():
+    private=Path(__file__).parents[1]/"output"/"gmail-samples"
+    if not private.exists():pytest.skip("private local sample directory unavailable")
+    street=gmail.parse_message(json.loads((private/"jobstreet-digest.json").read_text()))
+    indeed=gmail.parse_message(json.loads((private/"indeed-digest.json").read_text()))
+    assert street["candidate_cards_detected"]==19 and len(street["vacancies"])==19
+    assert indeed["candidate_cards_detected"]==22 and len(indeed["vacancies"])==22
+    assert all(x["unresolved_url_reason"]=="opaque_tracking_url" for x in street["vacancies"])
+    assert sum(bool(x["salary"]) for x in street["vacancies"])>=3
+    assert sum(bool(x["vacancy_id"]) for x in indeed["vacancies"])>=20
 
 
 def test_gws_allowlist_json_error_timeout_and_size():
@@ -107,6 +141,71 @@ def test_process_integrates_gmail_without_inventing_posting_date():
     jobs,totals=jr.process({"brave":[],"himalayas":[],"gmail":parsed},"collection")
     assert totals["gmail"]==len(parsed) and jobs
     assert all(j["posting_date"] is None and j["discovery_channel"]=="gmail" for j in jobs)
+
+
+def test_unresolved_structural_gmail_card_stays_relevant_for_verification():
+    item={"title":"Junior Backend Developer","company":"Synthetic Co","location":"Jakarta","originating_platform":"jobstreet","discovery_channel":"gmail","gmail_card_validated":True,"vacancy_id":None,"original_job_url":None,"source_ids":["gmail:jobstreet"],"manual_search_hint":"Search Junior Backend Developer at Synthetic Co in Jakarta on JobStreet"}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"collection")
+    assert len(jobs)==1 and jobs[0]["relevant_vacancy"]
+    assert jobs[0]["recommendation_category"]=="Requires verification"
+    assert "no original vacancy URL" not in jobs[0]["exclusion_reasons"]
+    assert jobs[0]["manual_search_hint"] and jobs[0]["vacancy_status"]=="potential vacancy requiring verification"
+
+
+def test_old_sanitized_gmail_artifact_filters_false_titles_and_scrubs_urls(tmp_path):
+    inp=tmp_path/"input";inp.mkdir();(inp/"brave.json").write_text("[]");(inp/"himalayas.json").write_text("[]")
+    rows=[]
+    for title,url in (("Apply with resume & profile","https://www.linkedin.com/jobs/view/12345678/"),("This company is actively hiring","https://www.linkedin.com/jobs/view/23456789/"),("Kecamatan Morotai Selatan Barat","https://www.linkedin.com/jobs/view/34567890/"),("Junior Backend Developer","https://www.linkedin.com/jobs/view/backend-45678901/?trackingId=private")):
+        rows.append({"title":title,"company":"Synthetic Co","location":"Jakarta","original_job_url":url,"originating_platform":"linkedin","discovery_channel":"gmail","source_ids":["gmail:linkedin"]})
+    (inp/"gmail.json").write_text(json.dumps(rows))
+    raw=jr._flatten_raw(inp)
+    assert [x["title"] for x in raw["gmail"]]==["Junior Backend Developer"]
+    assert "trackingId" not in raw["gmail"][0]["original_job_url"]
+    assert raw["_gmail_replay_metrics"]["non_vacancy_elements_rejected"]==3
+
+
+@pytest.mark.parametrize("title",["Accountant","Accounting Intern","Paramedic","HR Intern","Learning and Development Intern","Learning & Development Intern","HR Business Partner"])
+def test_confirmed_unrelated_occupations_excluded_with_unknown_geography(title):
+    item={"title":title,"company":"Synthetic Employer","originating_platform":"indeed_digest","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:indeed_digest"]}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"collection")
+    assert jobs[0]["role_category"]=="non_development"
+    assert jobs[0]["recommendation_category"]=="Excluded"
+    assert any("unrelated" in x for x in jobs[0]["exclusion_reasons"])
+
+
+def test_ambiguous_data_role_and_relevant_unknown_eligibility_remain_reviewable():
+    ambiguous={"title":"Data Analyst","originating_platform":"jobstreet","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:jobstreet"]}
+    relevant={"title":"Junior Software Developer","originating_platform":"indeed_digest","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:indeed_digest"]}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[ambiguous,relevant]},"collection")
+    assert jobs[0]["recommendation_category"]=="Requires verification"
+    assert jobs[1]["relevant_vacancy"] and jobs[1]["recommendation_category"]=="Requires verification"
+
+
+def test_software_internships_remain_internships_and_non_gmail_url_gate_is_unchanged():
+    assert jr.classify_role("Software Developer Intern")[0]=="internship"
+    other=jr.normalize("brave",{"title":"Junior Backend Developer","description":"Backend role"},"now")
+    scored=jr.score(other)
+    assert "no original vacancy URL" in scored["exclusion_reasons"]
+
+
+def test_unresolved_records_without_stable_ids_are_not_overmerged():
+    base={"title":"Backend Developer","company":"Example Co","location":"Jakarta","description":"Build internal API services.","original_job_url":None,"vacancy_id":None,"discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:indeed_digest"]}
+    distinct={**base,"title":"Frontend Developer","source_ids":["gmail:linkedin"]}
+    same=jr.deduplicate([base,{**base,"source_ids":["gmail:jobstreet"]},distinct])
+    assert len(same)==2
+    assert any(set(x.get("source_ids",[]))=={"gmail:indeed_digest","gmail:jobstreet"} for x in same)
+
+
+def test_gmail_metrics_section_follows_complete_source_table_and_reconciles():
+    item={"title":"Junior Backend Developer","company":"Synthetic Co","location":"Jakarta","originating_platform":"jobstreet","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:jobstreet"],"manual_search_hint":"Search Junior Backend Developer on JobStreet"}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"now")
+    text=jr.report(jobs,{"brave":0,"himalayas":0,"gmail":1},[],{"brave":0,"himalayas":0,"gmail":0},0,"offline replay",sources=jr.load_sources(),gmail_meta={"request_budget":0,"api_invocations":0,"messages_listed":None,"messages_retrieved":None,"messages_parsed":None,"candidate_cards_detected":None,"genuine_vacancies_extracted":1,"non_vacancy_elements_rejected":None,"unsupported":None,"parsing_failures":None,"unresolved_links":1,"unresolved_url_reasons":{"opaque_tracking_url":1},"stable_urls_recovered":0,"employer_complete":1,"location_complete":1,"relevant_verification_unresolved":1,"relevant_vacancies":1,"duplicate_vacancies":0,"errors":[]})
+    section=text.index("## Gmail collection")
+    table_header=text.index("| Source / query target")
+    assert table_header<section and "|---|" in text[table_header:section]
+    assert "opaque_tracking_url: 1" in text
+    assert "Manual search hint: Search Junior Backend Developer on JobStreet" in text
+    assert "Vacancy dispositions accounted for: 1 / 1" in text
 
 
 def test_offline_gmail_fixture_replay_uses_no_gws(tmp_path,monkeypatch):

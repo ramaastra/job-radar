@@ -1,0 +1,34 @@
+{
+  "id": "synthetic-linkedin-structural",
+  "internalDate": "1797854400000",
+  "labelIds": [
+    "Label_synthetic"
+  ],
+  "payload": {
+    "mimeType": "multipart/alternative",
+    "headers": [
+      {
+        "name": "From",
+        "value": "LinkedIn Alerts <jobalerts-noreply@linkedin.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "Synthetic job alert"
+      }
+    ],
+    "parts": [
+      {
+        "mimeType": "text/plain",
+        "body": {
+          "data": "QXBwbHkgd2l0aCByZXN1bWUgJiBwcm9maWxlClRoaXMgY29tcGFueSBpcyBhY3RpdmVseSBoaXJpbmcKS2VjYW1hdGFuIE1vcm90YWkgU2VsYXRhbiBCYXJhdApKdW5pb3IgQmFja2VuZCBFbmdpbmVlcgpTeW50aGV0aWMgU3lzdGVtcwpKYWthcnRhLCBJbmRvbmVzaWEKVmlldyBqb2I6IGh0dHBzOi8vd3d3LmxpbmtlZGluLmNvbS9qb2JzL3ZpZXcvc3ludGhldGljLWVuZ2luZWVyLTEyMzQ1Njc4LwpGdWxsIFN0YWNrIERldmVsb3BlcgpFeGFtcGxlIFByb2R1Y3QgQ28KUmVtb3RlIGZyb20gSW5kb25lc2lhCkZ1bGwtdGltZSByb2xlLiBTYWxhcnk6IFJwIDEyLjAwMC4wMDAgbW9udGhseS4gUG9zdGVkIG9uIE1heSAxNCwgMjAyNS4KVmlldyBqb2I6IGh0dHBzOi8vd3d3LmxpbmtlZGluLmNvbS9qb2JzL3ZpZXcvZXhhbXBsZS1kZXZlbG9wZXItODc2NTQzMjEv"
+        }
+      },
+      {
+        "mimeType": "text/html",
+        "body": {
+          "data": "PGh0bWw-PGJvZHk-PGEgaHJlZj0iaHR0cHM6Ly93d3cubGlua2VkaW4uY29tL2pvYnMvdmlldy9zeW50aGV0aWMtZW5naW5lZXItMTIzNDU2NzgvIj5BcHBseSB3aXRoIHJlc3VtZSAmYW1wOyBwcm9maWxlPC9hPjxhIGhyZWY9Imh0dHBzOi8vd3d3LmxpbmtlZGluLmNvbS9qb2JzL3ZpZXcvc3ludGhldGljLWVuZ2luZWVyLTEyMzQ1Njc4LyI-VGhpcyBjb21wYW55IGlzIGFjdGl2ZWx5IGhpcmluZzwvYT48YSBocmVmPSJodHRwczovL3d3dy5saW5rZWRpbi5jb20vam9icy92aWV3L3N5bnRoZXRpYy1lbmdpbmVlci0xMjM0NTY3OC8iPktlY2FtYXRhbiBNb3JvdGFpIFNlbGF0YW4gQmFyYXQ8L2E-PHRhYmxlPjx0cj48dGQ-PGEgY2xhc3M9ImZvbnQtYm9sZCB0ZXh0LW1kIGxlYWRpbmctcmVndWxhciB0ZXh0LXN5c3RlbS1ibHVlLTUwIiBocmVmPSJodHRwczovL3d3dy5saW5rZWRpbi5jb20vam9icy92aWV3L3N5bnRoZXRpYy1lbmdpbmVlci0xMjM0NTY3OC8iPkp1bmlvciBCYWNrZW5kIEVuZ2luZWVyPC9hPjwvdGQ-PC90cj48dHI-PHRkPjxwPlN5bnRoZXRpYyBTeXN0ZW1zPC9wPjxwPkpha2FydGEsIEluZG9uZXNpYTwvcD48cD5CdWlsZCBBUElzIGFuZCBpbnRlcm5hbCBzZXJ2aWNlcyB3aXRoIFB5dGhvbi48L3A-PC90ZD48L3RyPjwvdGFibGU-PHRhYmxlPjx0cj48dGQ-PGEgY2xhc3M9ImZvbnQtYm9sZCB0ZXh0LW1kIGxlYWRpbmctcmVndWxhciB0ZXh0LXN5c3RlbS1ibHVlLTUwIiBocmVmPSJodHRwczovL3d3dy5saW5rZWRpbi5jb20vam9icy92aWV3L2V4YW1wbGUtZGV2ZWxvcGVyLTg3NjU0MzIxLyI-RnVsbCBTdGFjayBEZXZlbG9wZXI8L2E-PC90ZD48L3RyPjx0cj48dGQ-PHA-RXhhbXBsZSBQcm9kdWN0IENvPC9wPjxwPlJlbW90ZSBmcm9tIEluZG9uZXNpYTwvcD48cD5GdWxsLXRpbWUgcm9sZS4gU2FsYXJ5OiBScCAxMi4wMDAuMDAwIG1vbnRobHkuIFBvc3RlZCBvbiBNYXkgMTQsIDIwMjUuPC9wPjxwPkJ1aWxkIHdlYiBwcm9kdWN0IGZlYXR1cmVzIHVzaW5nIFJlYWN0IGFuZCBOb2RlLjwvcD48L3RkPjwvdHI-PC90YWJsZT48YSBocmVmPSJodHRwczovL3d3dy5saW5rZWRpbi5jb20vam9icy9zZWFyY2gvIj5TZWUgYWxsIGpvYnM8L2E-PGEgaHJlZj0iaHR0cHM6Ly93d3cubGlua2VkaW4uY29tL215cHJlZmVyZW5jZXMvIj5FZGl0IHByb2ZpbGU8L2E-PC9ib2R5PjwvaHRtbD4"
+        }
+      }
+    ]
+  }
+}
