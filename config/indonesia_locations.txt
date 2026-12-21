@@ -1,0 +1,122 @@
+# Offline location aliases used to validate Indonesian vacancy locations.
+# One exact place name or common city/province alias per line.
+Indonesia
+Aceh
+Sumatera Utara
+North Sumatra
+Sumatera Barat
+West Sumatra
+Riau
+Kepulauan Riau
+Kepri
+Jambi
+Sumatera Selatan
+South Sumatra
+Bangka Belitung
+Kepulauan Bangka Belitung
+Bengkulu
+Lampung
+DKI Jakarta
+Jakarta
+Jakarta Barat
+Jakarta Timur
+Jakarta Utara
+Jakarta Selatan
+Jakarta Pusat
+Jakarta Raya
+Jakarta Metropolitan Area
+Jawa Barat
+West Java
+Banten
+Jawa Tengah
+Central Java
+DI Yogyakarta
+Daerah Istimewa Yogyakarta
+Yogyakarta
+Jawa Timur
+East Java
+Bali
+Nusa Tenggara Barat
+West Nusa Tenggara
+Nusa Tenggara Timur
+East Nusa Tenggara
+Kalimantan Barat
+West Kalimantan
+Kalimantan Tengah
+Central Kalimantan
+Kalimantan Selatan
+South Kalimantan
+Kalimantan Timur
+East Kalimantan
+Kalimantan Utara
+North Kalimantan
+Sulawesi Utara
+North Sulawesi
+Sulawesi Tengah
+Central Sulawesi
+Sulawesi Selatan
+South Sulawesi
+Sulawesi Tenggara
+Southeast Sulawesi
+Sulawesi Barat
+West Sulawesi
+Gorontalo
+Maluku
+Maluku Utara
+North Maluku
+Papua
+Papua Barat
+West Papua
+Papua Selatan
+South Papua
+Papua Tengah
+Central Papua
+Papua Pegunungan
+Highland Papua
+Papua Barat Daya
+Southwest Papua
+Bandung
+Cimahi
+Bekasi
+Depok
+Bogor
+Tangerang
+Tangerang Selatan
+South Tangerang
+Semarang
+Surakarta
+Solo
+Surabaya
+Malang
+Denpasar
+Medan
+Batam
+Pekanbaru
+Palembang
+Bandar Lampung
+Pontianak
+Banjarmasin
+Samarinda
+Balikpapan
+Makassar
+Manado
+Jayapura
+Mataram
+Kupang
+Ambon
+Padang
+Jambi City
+Serang
+Cilegon
+Purwokerto
+Kediri
+Madiun
+Probolinggo
+Singkawang
+Tarakan
+Palangka Raya
+Tanjung Pinang
+Tanjungpinang
+Kota Batam
+Kabupaten Badung
+Badung

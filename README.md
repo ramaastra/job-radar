@@ -12,7 +12,7 @@ Python 3.12+ is required. With Miniconda:
 conda env create -f environment.yml
 conda activate job-radar
 python -m pip install -e '.[dev]'
-cd /tmp && python -c 'import job_radar_gmail; print("Gmail adapter import OK")'
+(cd /tmp && python -c 'import job_radar_gmail; print("Gmail adapter import OK")')
 ```
 
 Create `.env` with `BRAVE_API_KEY=your_key` for live search. Do not share or commit it. Himalayas needs no key. The editable installation provides the `job-radar` command.
@@ -45,6 +45,8 @@ Four local representative structures inform the parsers: Indeed digest uses link
 
 Reports separate candidate cards detected, genuine records extracted, rejected non-vacancy elements, duplicates, stable and unresolved links, field completeness, and relevant unresolved-link verification leads. Replaying the saved sanitized `gmail.json` re-runs normalization, scoring, deduplication, and reporting, but cannot reconstruct the original MIME card-detection or rejected-element counts. Use the sanitized MIME fixtures to replay extraction behavior.
 
+Employer completeness requires a value accepted by the conservative employer validator; generic image labels and greeting-like text stay unknown. Location completeness requires an exact component match against `config/indonesia_locations.txt`, an offline list of Indonesian provinces and common cities. This deliberately favors an unknown location when the evidence is ambiguous and permits geographic wording in a company name without treating it as a place. Location eligibility uses the same deterministic list and does not use geocoding. Occupational classification remains separate from employment, seniority, location eligibility, and qualification gates: explicit software development internships can be occupationally relevant while failing the configured employment preference. Mixed AI/data titles remain ambiguous without duty evidence. Explicit language requirements appear as verification considerations, with no assumption about candidate proficiency.
+
 The saved v4 live directory can be replayed offline for downstream analysis:
 
 ```sh
@@ -52,6 +54,18 @@ job-radar --replay output/v4-live-5-final --output-dir output/v4-live-5-refined-
 ```
 
 This input contains sanitized extracted Gmail records, not the original five message bodies. Its replay reports MIME card counts as unavailable and does not claim to reproduce the live extraction stage.
+
+Offline validation uses the original local samples only for aggregate parser metrics, the sanitized live artifact for downstream reclassification, synthetic MIME fixtures for extraction regressions, and existing v3.1 replay inputs for non-Gmail regression. None of these commands makes network requests:
+
+```sh
+pytest -q
+cd /tmp && python -c 'import job_radar_gmail; print("Gmail adapter import OK")'
+job-radar --replay output/v4.1-live-5-review --output-dir /tmp/job-radar-v42-live-artifact
+python -c 'from pathlib import Path; p=Path("/tmp/job-radar-empty"); p.mkdir(exist_ok=True); (p/"brave.json").write_text("[]\n"); (p/"himalayas.json").write_text("[]\n")'
+job-radar --replay /tmp/job-radar-empty --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-fixtures
+job-radar --replay output/poc-v3.1-v2.1-regression --output-dir /tmp/job-radar-v42-v31
+job-radar --replay output/poc-v3.1-v2.1-regression --gmail-fixtures tests/fixtures/gmail --output-dir /tmp/job-radar-v42-combined
+```
 
 URLs are only decoded locally. Only HTTP(S) URLs on the matching recruitment platform are accepted, common tracking parameters are removed, and no redirect is followed. Personalized parameters are not stored in reports. Raw messages are not persisted: `gmail.json` contains only sanitized vacancy records. The optional offline fixtures are synthetic. Keep any raw debugging local, explicit, and ignored by Git.
 

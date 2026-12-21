@@ -257,7 +257,8 @@ def _eligibility(source, item, location, remote, profile=None):
     if explicit_ineligible:
         return "explicitly ineligible", reasons or ["explicit geographic or authorization restriction conflicts with Indonesia"], verification
     structured_country = str(item.get("structured_location_country") or "").strip().lower()
-    in_indonesia = structured_country in {"id", "indonesia"} or bool(location and re.search(r"\bindonesia\b|jakarta|bandung|surabaya|bali|yogyakarta", location, re.I))
+    from job_radar_gmail import is_indonesian_location
+    in_indonesia = structured_country in {"id", "indonesia"} or is_indonesian_location(location)
     if isinstance(restrictions, list) and restrictions:
         if any(str(x).strip().lower() in ("indonesia", "id") for x in restrictions):
             status = "remote and explicitly eligible from Indonesia"
@@ -289,11 +290,11 @@ def classify_role(title, metadata=None, profile=None, description=""):
     metadata = metadata or {}; profile = profile or load_profile()
     t = re.sub(r"\s+", " ", f"{title or ''}".lower())
     combined = re.sub(r"\s+", " ", f"{title or ''} {description or ''}".lower())
-    if re.search(r"\b(mechanical|civil|electrical|firmware|embedded|help ?desk|network administrator|technical support|sales engineer|engineering manager|engineering director|head of engineering|cto|vp engineering|assistant driver|delivery driver|truck driver|sales operations? analyst|business development (?:associate|representative|manager|executive)|account executive|sales development representative|accountant|accounting(?: intern| assistant| officer| specialist)?|paramedic|human resources?(?: intern| assistant| officer| specialist| manager| coordinator| generalist| business partner)?|hr(?: intern| assistant| officer| specialist| manager| coordinator| business partner)|learning (?:and|&) development(?: intern| specialist| coordinator)?|l&d(?: intern| specialist| coordinator)?)\b", title or "", re.I):
+    if re.search(r"\b(mechanical|civil|electrical|firmware|embedded|help ?desk|network administrator|technical support|sales engineer|engineering manager|engineering director|head of engineering|cto|vp engineering|assistant driver|delivery driver|truck driver|sales operations? analyst|business development (?:associate|representative|manager|executive)|account executive|sales development representative|accountant|accounting(?: intern| assistant| officer| specialist)?|paramedic|human resources?(?: intern| assistant| officer| specialist| manager| coordinator| generalist| business partner)?|hr(?: intern| assistant| officer| specialist| manager| coordinator| business partner)|learning (?:and|&) development(?: intern| specialist| coordinator)?|l&d(?: intern| specialist| coordinator)?|recruit(?:er|ment|ing)(?: intern| coordinator| specialist| manager)?|talent (?:acquisition|coordinator|coordination)(?: specialist| manager| partner)?|procurement(?: specialist| officer| coordinator| manager)?)\b", title or "", re.I):
         return "non_development", "clearly unrelated or management role"
     if re.search(r"\b(not a developer job|not a software development role|ai training|train(?:ing)? .{0,35}(?:ai|language models)|code evaluation|evaluate (?:ai|model|llm)|model evaluation|data annotation|labeling tasks|human feedback|rlhf)\b", combined):
         return "ai_training", "AI training, evaluation, or task-based work rather than conventional development employment"
-    if re.search(r"\b(intern|internship)\b", t): return "internship", "internship role"
+    if re.search(r"\b(?:ai|artificial intelligence)\b.*\b(?:data|analyst|engineering)\b|\bdata\b.*\b(?:ai|artificial intelligence)\b", t) and not re.search(r"\b(?:full[ -]?stack|front[ -]?end|back[ -]?end|software|it|integration)\s+(?:developer|engineer)\b",t): return "unknown", "mixed AI and data title lacks enough duty evidence"
     if re.search(r"\b(android|ios|iphone|ipad|swift|swiftui|kotlin|jetpack compose)\b", t): return "native_mobile", "native mobile specialization"
     if re.search(r"\b(devops|site reliability|sre|infrastructure engineer|cloud engineer)\b", t): return "infrastructure_devops", "infrastructure or DevOps specialization"
     if re.search(r"\b(security engineer|application security|security analyst)\b", t): return "security_engineering", "security specialization"
@@ -303,7 +304,8 @@ def classify_role(title, metadata=None, profile=None, description=""):
     if re.search(r"\b(front[ -]?end|frontend)\b", t): return "frontend", "frontend development"
     if re.search(r"\b(back[ -]?end|backend)\b", t): return "backend", "backend development"
     if re.search(r"\b(web developer|web engineer)\b", t): return "web_development", "web development"
-    if re.search(r"\b(ai application|application developer|software developer|software engineer|programmer|ai engineer)\b", t): return "general_software", "general software development"
+    if re.search(r"\b(?:it|integration|application|software)?\s*(?:developer|engineer)\b|\bprogrammer\b", t): return "general_software", "explicit software development title"
+    if re.search(r"\b(intern|internship)\b", t): return "internship", "internship role; occupational duties are not explicit"
     return "unknown", "role evidence is insufficient"
 
 
@@ -329,8 +331,13 @@ def normalize(source, item, discovered, source_map=None, profile=None):
         title, company, location, arrangement, employment = clean(item.get("title")), None, None, None, None
         original = item.get("url"); app = None; metadata = item
     elif source == "gmail":
-        desc = clean(item.get("description")); title=clean(item.get("title")); company=clean(item.get("company")); location=clean(item.get("location"))
-        arrangement=item.get("work_arrangement"); employment=item.get("employment_type"); original=item.get("original_job_url"); app=None; metadata=item
+        from job_radar_gmail import valid_gmail_employer, is_indonesian_location
+        desc = clean(item.get("description")); title=clean(item.get("title"))
+        company=clean(item.get("company")) if valid_gmail_employer(item.get("company")) else None
+        location=clean(item.get("location")) if is_indonesian_location(item.get("location")) else None
+        arrangement=item.get("work_arrangement"); employment=item.get("employment_type")
+        if not employment and re.search(r"\b(?:intern|internship)\b",title or "",re.I): employment="Internship"
+        original=item.get("original_job_url"); app=None; metadata=item
     elif source in {"greenhouse", "lever", "ashby"}:
         desc = clean(item.get("description"))
         title, company, location = clean(item.get("title")), clean(item.get("company")), clean(item.get("location"))
@@ -609,6 +616,8 @@ def score(job, profile=None):
     if geo_score: reasons.append("geographic eligibility: "+elig)
     if senior_score: reasons.append("seniority aligns with configured preference")
     if job.get("work_hour_restrictions"): verification.append("review working-hour requirements against candidate availability")
+    language_requirements=sorted(set(re.findall(r"(?i)\b(?:Mandarin|English|Indonesian|Japanese|Korean|Chinese|Cantonese|Arabic|Spanish|French|German)[- ]speaking\b|\b(?:fluent|proficient|proficiency|required|requirement)\b.{0,35}\b(?:Mandarin|English|Indonesian|Japanese|Korean|Chinese|Cantonese|Arabic|Spanish|French|German)\b",job.get("description") or "")))
+    if language_requirements: verification.append("verify explicit language requirement(s): "+", ".join(language_requirements)+"; candidate proficiency evidence is not configured")
     completeness=sum(bool(job.get(k)) for k in ("title","company","location","original_job_url")) + bool(job.get("description"))
     confidence=min(80,completeness*14)
     if job.get("vacancy_status")=="individual vacancy": confidence=min(90,confidence+10)
@@ -698,7 +707,9 @@ def process(raw, discovered, sources=None, profile=None):
         job["salary"]=item.get("salary")
         job["parsing_limitations"]=item.get("parsing_limitations",[])
         job["gmail_card_validated"]=True
-        job["manual_search_hint"]=item.get("manual_search_hint") or "Search " + " ".join(x for x in (item.get("title"),item.get("company"),item.get("location"),platform) if x)
+        safe_company=job.get("company")
+        safe_location=job.get("location")
+        job["manual_search_hint"]="Search " + " ".join(x for x in (job.get("title"),f"at {safe_company}" if safe_company else None,f"in {safe_location}" if safe_location else None,platform) if x)
         job["unresolved_url_reason"]=item.get("unresolved_url_reason")
         if not item.get("original_job_url"):
             job["vacancy_status"]="potential vacancy requiring verification"
@@ -778,7 +789,7 @@ def _flatten_raw(directory, fixtures=None, gmail_fixtures=None):
             result["ats"][provider]=data
     gmail_path=Path(directory)/"gmail.json"
     if gmail_path.exists():
-        from job_radar_gmail import reject_nonvacancy_title, safe_job_url
+        from job_radar_gmail import reject_nonvacancy_title, safe_job_url, valid_gmail_employer, is_indonesian_location
         data=json.loads(gmail_path.read_text(encoding="utf-8"))
         if not isinstance(data,list) or any(not isinstance(x,dict) for x in data): raise ValueError("Replay input gmail.json must contain a list of sanitized records")
         if any(x.get("discovery_channel")!="gmail" or x.get("originating_platform") not in {"indeed_digest","indeed_match","linkedin","jobstreet"} for x in data):
@@ -787,6 +798,10 @@ def _flatten_raw(directory, fixtures=None, gmail_fixtures=None):
         for original in data:
             if reject_nonvacancy_title(original.get("title")): continue
             item=dict(original); platform=item["originating_platform"]
+            if not valid_gmail_employer(item.get("company")): item["company"]=None; item["company_validated"]=False
+            else: item["company_validated"]=True
+            if not is_indonesian_location(item.get("location")): item["location"]=None; item["location_validated"]=False
+            else: item["location_validated"]=True
             if item.get("original_job_url"):
                 safe_url, stable_id=safe_job_url(item["original_job_url"],platform)
                 item["original_job_url"]=safe_url
@@ -797,6 +812,7 @@ def _flatten_raw(directory, fixtures=None, gmail_fixtures=None):
                 reason=item["unresolved_url_reason"]
                 gmail_replay["unresolved_url_reasons"][reason]=gmail_replay["unresolved_url_reasons"].get(reason,0)+1
             item["gmail_card_validated"]=True
+            item["manual_search_hint"]="Search " + " ".join(x for x in (item.get("title"),f"at {item['company']}" if item.get("company") else None,f"in {item['location']}" if item.get("location") else None,platform) if x)
             result["gmail"].append(item)
         gmail_replay["candidate_cards_detected"]=None
         gmail_replay["genuine_vacancies_extracted"]=len(result["gmail"])
@@ -868,7 +884,9 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
         fmt=lambda v: "not available from sanitized replay" if v is None else str(v)
         unresolved_reasons=gmail_meta.get("unresolved_url_reasons",{})
         reason_text=", ".join(f"{k}: {v}" for k,v in sorted(unresolved_reasons.items())) or "None recorded"
-        lines.extend(["", "## Gmail collection", "", f"- Configured explicit request budget: {gmail_meta.get('request_budget',0)}", f"- Explicit GWS API invocations: {gmail_meta.get('api_invocations',0)}", f"- Messages listed / retrieved: {fmt(gmail_meta.get('messages_listed'))} / {fmt(gmail_meta.get('messages_retrieved'))}", f"- Messages parsed successfully: {fmt(gmail_meta.get('messages_parsed'))}", f"- Messages ignored by category: {fmt(gmail_meta.get('ignored'))}", f"- Candidate vacancy cards detected: {fmt(gmail_meta.get('candidate_cards_detected'))}", f"- Genuine vacancy records extracted: {gmail_meta.get('genuine_vacancies_extracted',totals.get('gmail',0))}", f"- Non-vacancy elements rejected: {fmt(gmail_meta.get('non_vacancy_elements_rejected'))}", f"- Unsupported email formats: {fmt(gmail_meta.get('unsupported'))}", f"- Parsing failures: {fmt(gmail_meta.get('parsing_failures'))}", f"- Duplicate Gmail vacancies: {gmail_meta.get('duplicate_vacancies',0)}", f"- Stable vacancy URLs recovered: {gmail_meta.get('stable_urls_recovered',0)}", f"- Unresolved vacancy URLs: {gmail_meta.get('unresolved_links',0)} ({reason_text})", f"- Employer completeness: {gmail_meta.get('employer_complete',0)} / {gmail_meta.get('genuine_vacancies_extracted',totals.get('gmail',0))}", f"- Location completeness: {gmail_meta.get('location_complete',0)} / {gmail_meta.get('genuine_vacancies_extracted',totals.get('gmail',0))}", f"- Relevant verification leads with unresolved URLs: {gmail_meta.get('relevant_verification_unresolved',0)}", f"- Relevant Gmail vacancies: {gmail_meta.get('relevant_vacancies',0)}", f"- Gmail collection errors: {len(gmail_meta.get('errors',[]))}", "- Vacancies extracted by platform: " + (", ".join(f"{k} {v}" for k,v in sorted(gmail_meta.get('by_platform',{}).items())) or "None"), ""])
+        valid_companies=sum(bool(j.get("company")) for j in jobs if j.get("discovery_channel")=="gmail")
+        valid_locations=sum(bool(j.get("location")) for j in jobs if j.get("discovery_channel")=="gmail")
+        lines.extend(["", "## Gmail collection", "", f"- Configured explicit request budget: {gmail_meta.get('request_budget',0)}", f"- Explicit GWS API invocations: {gmail_meta.get('api_invocations',0)}", f"- Messages listed / retrieved: {fmt(gmail_meta.get('messages_listed'))} / {fmt(gmail_meta.get('messages_retrieved'))}", f"- Messages parsed successfully: {fmt(gmail_meta.get('messages_parsed'))}", f"- Messages ignored by category: {fmt(gmail_meta.get('ignored'))}", f"- Candidate vacancy cards detected: {fmt(gmail_meta.get('candidate_cards_detected'))}", f"- Genuine vacancy records extracted: {gmail_meta.get('genuine_vacancies_extracted',totals.get('gmail',0))}", f"- Non-vacancy elements rejected: {fmt(gmail_meta.get('non_vacancy_elements_rejected'))}", f"- Unsupported email formats: {fmt(gmail_meta.get('unsupported'))}", f"- Parsing failures: {fmt(gmail_meta.get('parsing_failures'))}", f"- Duplicate Gmail vacancies: {gmail_meta.get('duplicate_vacancies',0)}", f"- Stable vacancy URLs recovered: {gmail_meta.get('stable_urls_recovered',0)}", f"- Unresolved vacancy URLs: {gmail_meta.get('unresolved_links',0)} ({reason_text})", f"- Employer completeness: {valid_companies} / {sum(j.get('discovery_channel')=='gmail' for j in jobs)}", f"- Location completeness: {valid_locations} / {sum(j.get('discovery_channel')=='gmail' for j in jobs)}", f"- Relevant verification leads with unresolved URLs: {gmail_meta.get('relevant_verification_unresolved',0)}", f"- Relevant Gmail vacancies: {gmail_meta.get('relevant_vacancies',0)}", f"- Gmail collection errors: {len(gmail_meta.get('errors',[]))}", "- Vacancies extracted by platform: " + (", ".join(f"{k} {v}" for k,v in sorted(gmail_meta.get('by_platform',{}).items())) or "None"), ""])
     if ats_meta:
         planned_companies={p["company"]["company_id"] for p in ats_meta.get("plan",[])}
         status_values=list(ats_meta.get("statuses",{}).values())
@@ -892,7 +910,8 @@ def report(jobs, totals, errors, requests, elapsed, mode, plan=None, sources=Non
         mandatory=sorted({r['technology'] for r in j.get('qualification_requirements',[]) if r['level']=='mandatory'})
         app=f"[application]({j['application_url']})" if j.get("application_url") else "application URL unavailable"
         hint=f"- Manual search hint: {j.get('manual_search_hint')}" if j.get("discovery_channel")=="gmail" and not j.get("original_job_url") and j.get("manual_search_hint") else None
-        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; [original]({j.get('original_job_url') or 'URL unavailable'}) | {app}",*([hint] if hint else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",""]
+        original=f"[original]({j['original_job_url']})" if j.get("original_job_url") else "original vacancy URL unavailable"
+        return [f"### {title}","",f"- Location / arrangement: {location_summary(j)} / {j.get('work_arrangement') or 'Unknown'}",f"- Employment / seniority: {j.get('employment_type') or 'Unknown'} / {j.get('seniority') or j.get('seniority_status')}",f"- Role / eligibility: {j.get('role_category')} / {j.get('indonesia_eligibility')}",f"- Mandatory technologies: {', '.join(mandatory) or 'None identified'}",f"- Qualification evidence: professional {', '.join(j.get('professional_technology_matches',[])) or 'none identified'}; projects {', '.join(j.get('personal_project_technology_matches',[])) or 'none identified'}; unconfirmed {', '.join(j.get('unconfirmed_qualifications',[])) or 'none identified'}",f"- Explicit gaps: {', '.join(j.get('qualification_gaps',[])) or 'None recorded'}; posting date: {j.get('posting_date') or 'Unknown'}",f"- Score: relevance {j.get('relevance_score')}; completeness {j.get('information_confidence')}/100",f"- Source: {', '.join(j.get('source',[]))}; {original} | {app}",*([hint] if hint else []),f"- Why / verify: {'; '.join(j.get('scoring_reasons',[])[:3]) or 'Manual assessment'}",*([f"- Verification considerations: {'; '.join(j.get('verification_requirements',[]))}"] if j.get('verification_requirements') else []),""]
     for heading, category in (("Primary recommendations","Recommended"),("Stretch opportunities","Stretch opportunity"),("Relevant vacancies requiring verification","Requires verification"),("Secondary opportunities","Secondary opportunity")):
         lines.extend(["",f"## {heading}",""])
         selected=sorted((j for j in categories[category] if j.get("relevant_vacancy")),key=lambda x:(-x.get('relevance_score',0),-(x.get('information_confidence') or 0)))
@@ -989,7 +1008,7 @@ def main(argv=None):
             if raw.get("gmail") or args.gmail_fixtures:
                 counts=Counter(j.get("originating_platform","unknown") for j in raw["gmail"])
                 gm=raw.get("_gmail_replay_metrics",{})
-                gmail_meta={"request_budget":0,"api_invocations":0,"messages_listed":gm.get("messages_listed") if args.gmail_fixtures else None,"messages_retrieved":gm.get("messages_retrieved") if args.gmail_fixtures else None,"messages_parsed":gm.get("messages_parsed") if args.gmail_fixtures else None,"ignored":gm.get("ignored") if args.gmail_fixtures else None,"candidate_cards_detected":gm.get("candidate_cards_detected"),"genuine_vacancies_extracted":len(raw["gmail"]),"non_vacancy_elements_rejected":gm.get("non_vacancy_elements_rejected"),"unsupported":gm.get("unsupported") if args.gmail_fixtures else None,"parsing_failures":gm.get("parsing_failures") if args.gmail_fixtures else None,"unresolved_url_reasons":gm.get("unresolved_url_reasons",{}),"stable_urls_recovered":sum(bool(j.get("original_job_url")) for j in raw["gmail"]),"unresolved_links":sum(not j.get("original_job_url") for j in raw["gmail"]),"employer_complete":sum(bool(j.get("company")) for j in raw["gmail"]),"location_complete":sum(bool(j.get("location")) for j in raw["gmail"]),"by_platform":dict(counts),"errors":[]}
+                gmail_meta={"request_budget":0,"api_invocations":0,"messages_listed":gm.get("messages_listed") if args.gmail_fixtures else None,"messages_retrieved":gm.get("messages_retrieved") if args.gmail_fixtures else None,"messages_parsed":gm.get("messages_parsed") if args.gmail_fixtures else None,"ignored":gm.get("ignored") if args.gmail_fixtures else None,"candidate_cards_detected":gm.get("candidate_cards_detected"),"genuine_vacancies_extracted":len(raw["gmail"]),"non_vacancy_elements_rejected":gm.get("non_vacancy_elements_rejected"),"unsupported":gm.get("unsupported") if args.gmail_fixtures else None,"parsing_failures":gm.get("parsing_failures") if args.gmail_fixtures else None,"unresolved_url_reasons":gm.get("unresolved_url_reasons",{}),"stable_urls_recovered":sum(bool(j.get("original_job_url")) for j in raw["gmail"]),"unresolved_links":sum(not j.get("original_job_url") for j in raw["gmail"]),"employer_complete":sum(j.get("company_validated") is True for j in raw["gmail"]),"location_complete":sum(j.get("location_validated") is True for j in raw["gmail"]),"by_platform":dict(counts),"errors":[]}
             queried=Counter()
             for entry in raw["brave"]:
                 queried[entry.get("query_source_id",entry.get("source_id")) or "general"]+=1

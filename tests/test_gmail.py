@@ -55,6 +55,7 @@ def test_linkedin_structural_cards_reject_cta_badge_and_location_elements():
     assert [x["title"] for x in parsed["vacancies"]]==["Junior Backend Engineer","Full Stack Developer"]
     assert parsed["non_vacancy_elements_rejected"]>=3
     assert all(x["company"] and x["location"] and x["original_job_url"] for x in parsed["vacancies"])
+    assert all(x["company"] not in {"logo","Hi Candidate,"} for x in parsed["vacancies"])
     assert len({x["vacancy_id"] for x in parsed["vacancies"]})==2
     assert parsed["vacancies"][0]["salary"] is None and parsed["vacancies"][0]["posting_date"] is None
     assert parsed["vacancies"][1]["salary"] and parsed["vacancies"][1]["employment_type"] and parsed["vacancies"][1]["posting_date"]=="2025-05-14"
@@ -157,11 +158,15 @@ def test_old_sanitized_gmail_artifact_filters_false_titles_and_scrubs_urls(tmp_p
     rows=[]
     for title,url in (("Apply with resume & profile","https://www.linkedin.com/jobs/view/12345678/"),("This company is actively hiring","https://www.linkedin.com/jobs/view/23456789/"),("Kecamatan Morotai Selatan Barat","https://www.linkedin.com/jobs/view/34567890/"),("Junior Backend Developer","https://www.linkedin.com/jobs/view/backend-45678901/?trackingId=private")):
         rows.append({"title":title,"company":"Synthetic Co","location":"Jakarta","original_job_url":url,"originating_platform":"linkedin","discovery_channel":"gmail","source_ids":["gmail:linkedin"]})
+    rows.append({"title":"Integration Developer","company":"logo","location":"GriyaNet Indonesia","originating_platform":"linkedin","discovery_channel":"gmail","source_ids":["gmail:linkedin"]})
     (inp/"gmail.json").write_text(json.dumps(rows))
     raw=jr._flatten_raw(inp)
-    assert [x["title"] for x in raw["gmail"]]==["Junior Backend Developer"]
+    assert [x["title"] for x in raw["gmail"]]==["Junior Backend Developer","Integration Developer"]
     assert "trackingId" not in raw["gmail"][0]["original_job_url"]
     assert raw["_gmail_replay_metrics"]["non_vacancy_elements_rejected"]==3
+    unverified=raw["gmail"][-1]
+    assert unverified["company"] is None and unverified["location"] is None
+    assert "logo" not in unverified["manual_search_hint"] and "GriyaNet" not in unverified["manual_search_hint"]
 
 
 @pytest.mark.parametrize("title",["Accountant","Accounting Intern","Paramedic","HR Intern","Learning and Development Intern","Learning & Development Intern","HR Business Partner"])
@@ -182,7 +187,9 @@ def test_ambiguous_data_role_and_relevant_unknown_eligibility_remain_reviewable(
 
 
 def test_software_internships_remain_internships_and_non_gmail_url_gate_is_unchanged():
-    assert jr.classify_role("Software Developer Intern")[0]=="internship"
+    assert jr.classify_role("Software Developer Intern")[0]=="general_software"
+    assert jr.classify_role("Full Stack Developer Intern")[0]=="full_stack"
+    assert jr.classify_role("Software Developer Intern")[1]=="explicit software development title"
     other=jr.normalize("brave",{"title":"Junior Backend Developer","description":"Backend role"},"now")
     scored=jr.score(other)
     assert "no original vacancy URL" in scored["exclusion_reasons"]
@@ -204,7 +211,7 @@ def test_gmail_metrics_section_follows_complete_source_table_and_reconciles():
     table_header=text.index("| Source / query target")
     assert table_header<section and "|---|" in text[table_header:section]
     assert "opaque_tracking_url: 1" in text
-    assert "Manual search hint: Search Junior Backend Developer on JobStreet" in text
+    assert "Manual search hint: Search Junior Backend Developer at Synthetic Co in Jakarta jobstreet" in text
     assert "Vacancy dispositions accounted for: 1 / 1" in text
 
 
@@ -271,6 +278,58 @@ def test_cli_collection_modes_initialize_metadata_and_isolate_sources(tmp_path,m
         assert "## Gmail collection" not in report
     if mode=="replay":
         assert "Mode: offline replay" in report and "- Requests made this run: Brave 0, Himalayas 0" in report
+
+
+@pytest.mark.parametrize(("title","expected"), [
+    ("IT DEVELOPER (.NET CORE)","general_software"),
+    ("Integration Developer","general_software"),
+    ("AI Agent Developer & Data Analyst","unknown"),
+    ("AI and Data Engineering","unknown"),
+    ("Full Stack Developer Intern","full_stack"),
+    ("Recruitment Coordinator","non_development"),
+    ("HR Business Partner","non_development"),
+    ("Procurement Specialist","non_development"),
+    ("Talent Coordinator","non_development"),
+])
+def test_occupational_classification_keeps_mixed_roles_ambiguous(title,expected):
+    assert jr.classify_role(title)[0]==expected
+
+
+def test_validated_gmail_metadata_and_indonesian_location_reference():
+    assert gmail.valid_gmail_employer("Nusantara Systems")
+    assert gmail.valid_gmail_employer("GriyaNet Indonesia")
+    assert not gmail.valid_gmail_employer("logo")
+    assert not gmail.valid_gmail_employer("Hi Candidate,")
+    assert gmail.is_indonesian_location("Batam, Kepulauan Riau")
+    assert gmail.is_indonesian_location("Bandung, Jawa Barat")
+    assert gmail.is_indonesian_location("Kota Makassar, Sulawesi Selatan")
+    assert not gmail.is_indonesian_location("GriyaNet Indonesia")
+    assert not gmail.is_indonesian_location("Morotai Selatan Barat")
+    item={"title":"Backend Developer","company":"logo","location":"GriyaNet Indonesia","originating_platform":"jobstreet","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:jobstreet"]}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"now")
+    assert jobs[0]["company"] is None and jobs[0]["location"] is None
+    assert "logo" not in jobs[0]["manual_search_hint"] and "GriyaNet" not in jobs[0]["manual_search_hint"]
+    text=jr.report(jobs,{"brave":0,"himalayas":0,"gmail":1},[],{"brave":0,"himalayas":0,"gmail":0},0,"offline replay",sources=jr.load_sources(),gmail_meta={"request_budget":0,"api_invocations":0,"genuine_vacancies_extracted":1})
+    assert "Employer completeness: 0 / 1" in text and "Location completeness: 0 / 1" in text
+
+
+def test_batam_eligibility_and_internship_employment_gate_are_separate():
+    item={"title":"Full Stack Developer Intern","company":"Example Co","location":"Batam, Kepulauan Riau","description":"Build web applications.","originating_platform":"indeed_digest","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:indeed_digest"]}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"now")
+    assert jobs[0]["role_category"]=="full_stack"
+    assert jobs[0]["employment_type"]=="Internship"
+    assert jobs[0]["indonesia_eligibility"]=="Indonesia-based"
+    assert "internship employment is outside configured employment preferences" in jobs[0]["exclusion_reasons"]
+
+
+def test_language_requirement_is_verification_only_and_unresolved_url_is_plain_text():
+    item={"title":"Backend Developer","company":"Synthetic Co","location":"Batam, Kepulauan Riau","description":"Mandarin-speaking required.","originating_platform":"indeed_digest","discovery_channel":"gmail","gmail_card_validated":True,"source_ids":["gmail:indeed_digest"]}
+    jobs,_=jr.process({"brave":[],"himalayas":[],"gmail":[item]},"now")
+    report=jr.report(jobs,{"brave":0,"himalayas":0,"gmail":1},[],{"brave":0,"himalayas":0,"gmail":0},0,"offline replay",sources=jr.load_sources())
+    assert any("verify explicit language requirement" in x for x in jobs[0]["verification_requirements"])
+    assert "candidate proficiency evidence is not configured" in report
+    assert "[original](URL unavailable)" not in report
+    assert "original vacancy URL unavailable" in report
 
 
 def test_gmail_only_has_zero_non_gmail_budgets_and_no_optional_ats_metadata_crash(tmp_path,monkeypatch):

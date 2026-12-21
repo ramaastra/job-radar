@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import subprocess
+from functools import lru_cache
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
@@ -126,8 +128,37 @@ CTA_RE=re.compile(r"(?i)^(?:apply(?: now| with resume(?:\s*&\s*profile)?)?|view 
 HIRING_BADGE_RE=re.compile(r"(?i)^(?:this company is actively hiring|actively hiring|urgent hiring|hiring now)$")
 NAV_RE=re.compile(r"(?i)^(?:manage (?:your )?alerts?|unsubscribe|privacy(?: policy)?|terms(?: of use)?|help(?: center)?|edit profile|see all jobs|learn why we included this)$")
 LOCATION_ONLY_RE=re.compile(r"(?i)^(?:kecamatan|kelurahan|kabupaten|kota)\s+[\w\s-]+$")
-LOCATION_RE=re.compile(r"(?i)\b(?:jakarta(?:\s+(?:barat|timur|utara|selatan|pusat|raya|metropolitan area))?|bandung|batam|surabaya|yogyakarta|denpasar|tangerang|bekasi|depok|semarang|indonesia|remote|bali|medan|makassar|bogor|solo|malang)\b")
 SALARY_RE=re.compile(r"(?i)(?:\brp\s*[\d.,]+|\bidr\s*[\d.,]+|\$\s*[\d,.]+|salary\s*[:：]|gaji\s*[:：])")
+
+
+@lru_cache(maxsize=1)
+def indonesia_location_aliases():
+    path=Path(__file__).parent/"config"/"indonesia_locations.txt"
+    return frozenset(x.strip().casefold() for x in path.read_text(encoding="utf-8").splitlines() if x.strip() and not x.lstrip().startswith("#"))
+
+
+def is_indonesian_location(value):
+    """True only when a location component exactly matches the offline reference."""
+    if not isinstance(value,str) or not value.strip(): return False
+    normalized=re.sub(r"\s+"," ",html.unescape(value).replace("\xa0"," ")).strip().casefold()
+    parts=re.split(r"\s*(?:,|;|\||/|\s[-–—]\s|·)\s*",normalized)
+    aliases=indonesia_location_aliases()
+    for part in parts:
+        part=re.sub(r"\s+\d{5}$","",part).strip()
+        part=re.sub(r"^(?:kota|kabupaten|city|regency)\s+","",part).strip()
+        if part in aliases: return True
+    return False
+
+
+def valid_gmail_employer(value):
+    """Reject obvious alt text, greetings and UI labels; do not reject geography-like names."""
+    if not isinstance(value,str): return False
+    value=" ".join(html.unescape(value).split()).strip(" ,:;|-")
+    if not 2<=len(value)<=120 or len(value.split())>14: return False
+    if value.casefold() in {"logo","company logo","employer logo","image","profile photo","company","unknown company","n/a"}: return False
+    if re.match(r"(?i)^(?:hi|hello|dear)\s+",value): return False
+    if reject_nonvacancy_title(value) or LOCATION_ONLY_RE.fullmatch(value): return False
+    return True
 
 
 def reject_nonvacancy_title(title):
@@ -161,7 +192,7 @@ def _structural_cards(platform, html_body, plain_text):
             if node.tag!="a" or "font-bold" not in node.attrs.get("class",""): continue
             url,vid=safe_job_url(node.attrs.get("href",""),platform)
             title=node.text()
-            if url and vid and not reject_nonvacancy_title(title): cards.append({"title":title,"url":url,"vacancy_id":vid,"container":next((a for a in _ancestors(node.parent) if a.tag=="table" and len(a.text())>len(title)),None)})
+            if url and vid and not reject_nonvacancy_title(title): cards.append({"title":title,"url":url,"vacancy_id":vid,"node":node,"container":next((a for a in _ancestors(node.parent) if a.tag=="table" and len(a.text())>len(title)),None)})
     elif platform=="indeed_digest":
         for node in tree.nodes:
             if node.tag not in {"h2","h3"}: continue
@@ -170,19 +201,19 @@ def _structural_cards(platform, html_body, plain_text):
                 url,vid=safe_job_url(anchor.attrs.get("href",""),platform)
                 title=node.text()
                 if url and not reject_nonvacancy_title(title):
-                    cards.append({"title":title,"url":url,"vacancy_id":vid,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)}); break
+                    cards.append({"title":title,"url":url,"vacancy_id":vid,"node":anchor,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)}); break
     elif platform=="indeed_match":
         job_title_re=re.compile(r"(?i)\b(?:engineer|developer|programmer|software|full[ -]?stack|backend|frontend|data analyst|intern)\b")
         plain_lines={x.strip() for x in plain_text.splitlines() if x.strip()}
         for node in tree.nodes:
             title=node.text()
             if node.tag not in {"h1","h2","h3"} or title not in plain_lines or not job_title_re.search(title) or reject_nonvacancy_title(title): continue
-            cards.append({"title":title,"url":None,"vacancy_id":None,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)})
+            cards.append({"title":title,"url":None,"vacancy_id":None,"node":node,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)})
     elif platform=="jobstreet":
         for node in tree.nodes:
             if node.tag!="td" or "title-with-logo" not in node.attrs.get("class",""): continue
             title=node.text()
-            if not reject_nonvacancy_title(title): cards.append({"title":title,"url":None,"vacancy_id":None,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)})
+            if not reject_nonvacancy_title(title): cards.append({"title":title,"url":None,"vacancy_id":None,"node":node,"container":next((a for a in _ancestors(node.parent) if a.tag=="table"),None)})
     unique=[]; seen=set()
     for card in cards:
         key=re.sub(r"\W+"," ",card["title"].casefold()).strip()
@@ -304,19 +335,37 @@ def parse_message(message):
             struct_lines=[n.text().strip() for n in _walk(container) if n.tag in {"p","span","tr","td","li"} and n.text().strip() and len(n.text())<500]
         evidence_lines=list(dict.fromkeys(context+struct_lines))
         company=location=salary=description=employment=None
+        company_validated=location_validated=False
+        if platform=="linkedin" and container:
+            employer_nodes=[n.text() for n in _walk(container) if n.tag=="p" and "job-card-flavor__detail" in n.attrs.get("class","")]
+            company=next((x for x in employer_nodes if valid_gmail_employer(x)),None)
+            company_validated=bool(company)
+            location=next((n.text() for n in _walk(container) if n.tag=="p" and is_indonesian_location(n.text())),None)
+            location_validated=bool(location)
+        elif platform=="jobstreet" and container:
+            rows=[n for n in _walk(container) if n.tag=="tr"]
+            title_row=next((i for i,n in enumerate(rows) if card["title"] in n.text()),-1)
+            following=[n.text() for n in rows[title_row+1:] if n.text()] if title_row>=0 else []
+            for line in following:
+                if location is None and is_indonesian_location(line): location=line; location_validated=True; continue
+                if company is None and valid_gmail_employer(line): company=line; company_validated=True
+                if salary is None and SALARY_RE.search(line): salary=line[:160]
+                if description is None and len(line)>45: description=line[:500]
         for line in evidence_lines:
             if line==card["title"] or line.startswith("http") or reject_nonvacancy_title(line): continue
             if salary is None and SALARY_RE.search(line): salary=line[:160]
-            if location is None and LOCATION_RE.search(line):
+            if location is None and is_indonesian_location(line):
                 location=line[:160]
-                if " - " in line: company=line.split(" - ",1)[0][:120]
+                location_validated=True
+                if " - " in line:
+                    candidate_company=line.split(" - ",1)[0][:120]
+                    if valid_gmail_employer(candidate_company): company=candidate_company; company_validated=True
             if employment is None:
                 match=re.search(r"(?i)\b(full[ -]?time|part[ -]?time|contract(?:or)?|permanent|internship|temporary)\b",line)
                 if match: employment=match.group(1)
             if description is None and len(line)>45 and not re.search(r"(?i)apply|lamar|view job|salary|gaji|unsubscribe|privacy|terms",line): description=line[:500]
-        if company is None:
-            candidates=[x for x in evidence_lines if x!=card["title"] and 3<=len(x)<=100 and not x.startswith("http") and not LOCATION_RE.search(x) and not SALARY_RE.search(x) and not reject_nonvacancy_title(x) and not re.search(r"(?i)apply|view job|unsubscribe|privacy|terms|see all jobs",x)]
-            if candidates and platform in {"linkedin","jobstreet"}: company=candidates[0][:120]
+        if company is not None and not valid_gmail_employer(company): company=None; company_validated=False
+        if location is not None and not is_indonesian_location(location): location=None; location_validated=False
         date_match=re.search(r"(?i)\b(?:posted|diposting|tanggal posting)\s*(?:on|at|pada)?\s*[:,-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4})", " ".join(evidence_lines))
         posting_date=date_match.group(1) if date_match else None
         if posting_date and not re.match(r"^\d{4}-",posting_date):
@@ -342,7 +391,7 @@ def parse_message(message):
             hosts=[(urlsplit(url).hostname or "").lower() for _,url in parser.links if urlsplit(url).scheme.lower() in {"http","https"}]
             reason="opaque_tracking_url" if platform=="jobstreet" and any(h.endswith("jobstreet.com") for h in hosts) or platform.startswith("indeed") and any(h.startswith("cts.") for h in hosts) else "no_supported_stable_vacancy_link"
         manual="Search {title}{company}{location} on {platform}".format(title=card["title"],company=f" at {company}" if company else "",location=f" in {location}" if location else "",platform=platform.replace("_"," "))
-        out.append({"title":card["title"],"company":company,"location":location,"work_arrangement":arrangement,"employment_type":employment,"salary":salary,"description":description,"posting_date":posting_date,"email_received_at":received,"vacancy_id":card.get("vacancy_id"),"original_job_url":card.get("url"),"discovery_channel":"gmail","originating_platform":platform,"gmail_card_validated":True,"manual_search_hint":manual,"unresolved_url_reason":reason,"parsing_limitations":limitations,"source_ids":[f"gmail:{platform}"]})
+        out.append({"title":card["title"],"company":company,"company_validated":company_validated,"location":location,"location_validated":location_validated,"work_arrangement":arrangement,"employment_type":employment,"salary":salary,"description":description,"posting_date":posting_date,"email_received_at":received,"vacancy_id":card.get("vacancy_id"),"original_job_url":card.get("url"),"discovery_channel":"gmail","originating_platform":platform,"gmail_card_validated":True,"manual_search_hint":manual,"unresolved_url_reason":reason,"parsing_limitations":limitations,"source_ids":[f"gmail:{platform}"]})
     return {"status":"parsed","platform":platform,"vacancies":out,"candidate_cards_detected":detected,"genuine_vacancies_extracted":len(out),"non_vacancy_elements_rejected":rejected}
 
 
@@ -387,8 +436,8 @@ def collect_gmail(*, executable=None, label_name=LABEL_NAME, lookback_days=7, ma
                 metrics["non_vacancy_elements_rejected"]+=parsed.get("non_vacancy_elements_rejected",0)
                 metrics["stable_urls_recovered"]+=sum(bool(x.get("original_job_url")) for x in parsed.get("vacancies",[]))
                 metrics["unresolved_links"]+=sum(not x.get("original_job_url") for x in parsed.get("vacancies",[]))
-                metrics["employer_complete"]+=sum(bool(x.get("company")) for x in parsed.get("vacancies",[]))
-                metrics["location_complete"]+=sum(bool(x.get("location")) for x in parsed.get("vacancies",[]))
+                metrics["employer_complete"]+=sum(x.get("company_validated") is True for x in parsed.get("vacancies",[]))
+                metrics["location_complete"]+=sum(x.get("location_validated") is True for x in parsed.get("vacancies",[]))
                 for item in parsed.get("vacancies",[]):
                     reason=item.get("unresolved_url_reason")
                     if reason: metrics["unresolved_url_reasons"][reason]=metrics["unresolved_url_reasons"].get(reason,0)+1
