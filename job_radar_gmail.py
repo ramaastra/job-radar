@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import hashlib
+import tomllib
 from functools import lru_cache
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,36 @@ TIMEOUT = 20
 MAX_OUTPUT = 8 * 1024 * 1024
 ALLOWED = {("gmail", "users", "labels", "list"), ("gmail", "users", "messages", "list"), ("gmail", "users", "messages", "get")}
 SENDERS = {"indeed_digest": "donotreply@jobalert.indeed.com", "indeed_match": "donotreply@match.indeed.com", "linkedin": "jobalerts-noreply@linkedin.com", "jobstreet": "noreply@e.jobstreet.com"}
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "config" / "gmail.toml"
+
+
+def load_gmail_config(path=DEFAULT_CONFIG_PATH):
+    """Load documented Gmail defaults while keeping collection opt-in in the CLI."""
+    try:
+        with Path(path).open("rb") as stream:
+            value = tomllib.load(stream).get("gmail")
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"Cannot read Gmail configuration ({type(exc).__name__})") from exc
+    if not isinstance(value, dict):
+        raise ValueError("Gmail configuration must define a [gmail] table")
+    label = value.get("label_name")
+    lookback = value.get("lookback_days")
+    messages = value.get("max_messages")
+    requests = value.get("max_requests")
+    if not isinstance(value.get("enabled_by_default"), bool) or value["enabled_by_default"]:
+        raise ValueError("Gmail must remain disabled by default")
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("Gmail label_name must be a non-empty string")
+    if type(lookback) is not int or not 0 <= lookback <= 365:
+        raise ValueError("Gmail lookback_days must be between 0 and 365")
+    if type(messages) is not int or not 0 <= messages <= MAX_MESSAGES:
+        raise ValueError(f"Gmail max_messages must be between 0 and {MAX_MESSAGES}")
+    if type(requests) is not int or not 0 <= requests <= MAX_REQUESTS:
+        raise ValueError(f"Gmail max_requests must be between 0 and {MAX_REQUESTS}")
+    if value.get("exclude_spam_trash") is not True or value.get("persist_raw_messages") is not False:
+        raise ValueError("Gmail configuration must exclude spam/trash and disable raw message persistence")
+    return {"enabled_by_default": False, "label_name": label.strip(), "lookback_days": lookback,
+            "max_messages": messages, "max_requests": requests}
 
 
 class GwsError(RuntimeError): pass

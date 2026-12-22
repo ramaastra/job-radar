@@ -34,6 +34,27 @@ def test_mime_decode_nested_and_malformed():
     with pytest.raises(ValueError): gmail.decode_body("?")
 
 
+def test_gmail_config_is_validated_and_supplies_runtime_defaults(tmp_path):
+    path=tmp_path/"gmail.toml"
+    path.write_text('[gmail]\nenabled_by_default = false\nlabel_name = "Synthetic Alerts"\nlookback_days = 3\nmax_messages = 4\nmax_requests = 7\nexclude_spam_trash = true\npersist_raw_messages = false\n')
+    assert gmail.load_gmail_config(path)=={"enabled_by_default":False,"label_name":"Synthetic Alerts","lookback_days":3,"max_messages":4,"max_requests":7}
+    path.write_text(path.read_text().replace("max_requests = 7","max_requests = 41"))
+    with pytest.raises(ValueError,match="max_requests"):
+        gmail.load_gmail_config(path)
+
+
+def test_cli_uses_gmail_config_defaults_without_network(tmp_path,monkeypatch):
+    received={}
+    monkeypatch.setattr(gmail,"load_gmail_config",lambda:{"enabled_by_default":False,"label_name":"Synthetic Alerts","lookback_days":3,"max_messages":4,"max_requests":7})
+    def collect_gmail(**kwargs):
+        received.update(kwargs)
+        return [],{"request_budget":kwargs["request_budget"],"api_invocations":0,"messages_listed":0,"messages_retrieved":0,"messages_parsed":0,"ignored":0,"unsupported":0,"candidate_cards_detected":0,"genuine_vacancies_extracted":0,"non_vacancy_elements_rejected":0,"stable_urls_recovered":0,"unresolved_links":0,"employer_complete":0,"location_complete":0,"parsing_failures":0,"errors":[]}
+    monkeypatch.setattr(gmail,"collect_gmail",collect_gmail)
+    assert jr.main(["--live","--gmail-only","--output-dir",str(tmp_path/"out")])==0
+    assert received["label_name"]=="Synthetic Alerts"
+    assert received["lookback_days"]==3 and received["max_messages"]==4 and received["request_budget"]==7
+
+
 def test_gmail_source_observation_identity_is_local_stable_and_card_specific():
     message=sample("linkedin-alert.json")
     message["id"]="synthetic-stable-message-id"

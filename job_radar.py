@@ -1137,10 +1137,10 @@ def main(argv=None):
     parser.add_argument("--gmail-only",action="store_true",help="Run Gmail discovery without Brave, Himalayas, or ATS")
     parser.add_argument("--plan-gmail",action="store_true",help="Print Gmail collection plan without invoking GWS")
     parser.add_argument("--gmail-fixtures",type=Path,help="Parse local Gmail API JSON fixtures offline")
-    parser.add_argument("--max-gmail-messages",type=int,default=30)
-    parser.add_argument("--max-gmail-requests",type=int,default=40)
-    parser.add_argument("--gmail-lookback-days",type=int,default=7)
-    parser.add_argument("--gmail-label",default="Job Radar")
+    parser.add_argument("--max-gmail-messages",type=int)
+    parser.add_argument("--max-gmail-requests",type=int)
+    parser.add_argument("--gmail-lookback-days",type=int)
+    parser.add_argument("--gmail-label")
     parser.add_argument("--gws-executable",help="GWS executable path (default: PATH or GWS_EXECUTABLE)")
     parser.add_argument("--persist",action="store_true",help="Persist this discovery run and vacancy observations to local SQLite")
     parser.add_argument("--db-init",action="store_true",help="Initialize or validate the local SQLite schema without discovery")
@@ -1186,6 +1186,15 @@ def main(argv=None):
     parser.add_argument("--include-terminal",action="store_true",help="Include terminal applications in follow-up lists")
     parser.add_argument("--limit",type=int,default=50,help="Bounded local list output (1..1000)")
     args=parser.parse_args(argv)
+    from job_radar_gmail import load_gmail_config
+    try:
+        gmail_defaults=load_gmail_config()
+    except ValueError as exc:
+        parser.error(str(exc))
+    args.max_gmail_messages = gmail_defaults["max_messages"] if args.max_gmail_messages is None else args.max_gmail_messages
+    args.max_gmail_requests = gmail_defaults["max_requests"] if args.max_gmail_requests is None else args.max_gmail_requests
+    args.gmail_lookback_days = gmail_defaults["lookback_days"] if args.gmail_lookback_days is None else args.gmail_lookback_days
+    args.gmail_label = gmail_defaults["label_name"] if args.gmail_label is None else args.gmail_label
     run_id=None
     persistence_db_path=None
     try:

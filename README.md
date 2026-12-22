@@ -252,3 +252,25 @@ job-radar --history --db-path output/mvp-v2-check/history.sqlite3
 ```
 
 Persisted discovery reports can annotate vacancies with internal ID, personal review status, and existing application status. These fields do not change discovery scoring or suppress records. Application data, references, notes, generated reports, databases, sidecars, and backups are private local data ignored by Git. Keep backups protected and out of cloud-synced folders. Local tracking adds no paid service, runtime dependency, or network behavior.
+
+## MVP v2.1 operational readiness
+
+Before a live run, validate configuration locally with `--plan`, `--plan-ats`, and `--plan-gmail`. Brave requires `BRAVE_API_KEY`; do not print or paste the key. Himalayas and the enabled Greenhouse/Lever public boards use unauthenticated GET endpoints. Gmail requires the installed GWS executable, existing OAuth credentials, and an unlocked keyring. `gws auth status` checks local credential readiness; it does not retrieve Gmail messages. Job Radar does not start login or change credentials.
+
+The default live source budget is at most 8 Brave requests and 3 Himalayas requests. The project estimates one Brave API credit per request, so 8 requests may consume 8 credits. Monetary cost and remaining account allowance must be checked in the Brave account before approval. Adding `--ats` allows up to 10 ATS requests including Lever pages. Adding `--gmail` allows up to 40 explicit GWS invocations; that count can include one label lookup, message-list pages, and message gets, and is not an exact underlying HTTP count. The applicable Google Workspace billing configuration is not independently verified. Do not assume a live combined run is cost-free without checking the relevant account settings.
+
+The default output directory is `output/`; later runs there replace the previous JSON and Markdown files. Persistent run history remains in SQLite, but keep each daily artifact set by specifying a unique `--output-dir`. For first integration checks, use a fresh ignored database and small source limits:
+
+```sh
+job-radar --db-init --db-path output/mvp-v2.1-live-test/history.sqlite3
+job-radar --live --gmail-only --max-gmail-messages 5 --max-gmail-requests 7 \
+  --persist --db-path output/mvp-v2.1-live-test/history.sqlite3 \
+  --output-dir output/mvp-v2.1-live-test/gmail-run-a
+job-radar --live --gmail-only --max-gmail-messages 5 --max-gmail-requests 7 \
+  --persist --db-path output/mvp-v2.1-live-test/history.sqlite3 \
+  --output-dir output/mvp-v2.1-live-test/gmail-run-b
+job-radar --db-status --db-path output/mvp-v2.1-live-test/history.sqlite3
+job-radar --history --db-path output/mvp-v2.1-live-test/history.sqlite3
+```
+
+These commands are examples only; live execution requires explicit user approval. Review the first report before the second run. If collection is partial or the process is interrupted, inspect run status and errors before repeating. A live Gmail attempt can fail immediately if the system keyring is locked.
