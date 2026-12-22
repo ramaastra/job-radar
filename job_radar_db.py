@@ -570,6 +570,19 @@ def _run_summary(row):
             "errors": json.loads(row["errors_json"] or "[]"), "output_directory": row["output_directory"]}
 
 
+def current_vacancy_observations(connection):
+    """Return exactly one latest observation (or an explicit unknown) per vacancy."""
+    return connection.execute("""SELECT v.*, COALESCE(o.disposition,'Unknown') AS disposition,
+      o.run_id, o.observed_at,
+      COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,
+      (SELECT r.note FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.note IS NOT NULL ORDER BY r.id DESC LIMIT 1) AS review_note,
+      a.id AS application_id, a.status AS application_status
+      FROM vacancies v
+      LEFT JOIN observations o ON o.id=(SELECT MAX(x.id) FROM observations x WHERE x.vacancy_id=v.id)
+      LEFT JOIN applications a ON a.id=(SELECT MAX(x.id) FROM applications x WHERE x.vacancy_id=v.id)
+      ORDER BY v.last_seen_at DESC, v.id DESC""").fetchall()
+
+
 def status(path=DEFAULT_DB_PATH):
     version = schema_version(path)
     connection = connect(path, create=False)
@@ -580,12 +593,7 @@ def status(path=DEFAULT_DB_PATH):
         if statuses.get("running"): statuses["interrupted"] = statuses.get("interrupted",0) + statuses.pop("running")
         recent_row = connection.execute("SELECT * FROM discovery_runs ORDER BY started_at DESC,id DESC LIMIT 1").fetchone()
         successful = connection.execute("SELECT * FROM discovery_runs WHERE status='succeeded' ORDER BY started_at DESC,id DESC LIMIT 1").fetchone()
-        dispositions = {}
-        for row in connection.execute("""SELECT COALESCE(o.disposition,'Unknown') AS disposition,COUNT(v.id) AS n
-            FROM vacancies v
-            LEFT JOIN observations o ON o.id=(SELECT MAX(x.id) FROM observations x WHERE x.vacancy_id=v.id)
-            GROUP BY COALESCE(o.disposition,'Unknown')"""):
-            dispositions[row["disposition"]] = row["n"]
+        dispositions = dict(Counter(row["disposition"] for row in current_vacancy_observations(connection)))
         reviews={row["review_status"]:row["n"] for row in connection.execute("SELECT COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,COUNT(*) AS n FROM vacancies v GROUP BY review_status")}
         applications={row["status"]:row["n"] for row in connection.execute("SELECT status,COUNT(*) AS n FROM applications GROUP BY status")}
         application_events=connection.execute("SELECT COUNT(*) FROM application_events").fetchone()[0]

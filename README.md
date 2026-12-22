@@ -259,7 +259,19 @@ Before a live run, validate configuration locally with `--plan`, `--plan-ats`, a
 
 The default live source budget is at most 8 Brave requests and 3 Himalayas requests. The project estimates one Brave API credit per request, so 8 requests may consume 8 credits. Monetary cost and remaining account allowance must be checked in the Brave account before approval. Adding `--ats` allows up to 10 ATS requests including Lever pages. Adding `--gmail` allows up to 40 explicit GWS invocations; that count can include one label lookup, message-list pages, and message gets, and is not an exact underlying HTTP count. The applicable Google Workspace billing configuration is not independently verified. Do not assume a live combined run is cost-free without checking the relevant account settings.
 
-The default output directory is `output/`; later runs there replace the previous JSON and Markdown files. Persistent run history remains in SQLite, but keep each daily artifact set by specifying a unique `--output-dir`. For first integration checks, use a fresh ignored database and small source limits:
+Discovery runs now choose a unique dated directory under `output/discovery/` when `--output-dir` is omitted. Explicit `--output-dir` remains supported, but if that directory already contains Job Radar artifacts the command stops without overwriting them. Use a new directory for each run. Generated outputs remain ignored by Git.
+
+Generate the local daily review without discovery or database mutation:
+
+```sh
+job-radar --offline --daily-review --db-path output/mvp-v2.1-live-test/history.sqlite3 \
+  --review-window-days 7 --review-limit 30 \
+  --output-dir output/mvp-v3-review/2026-12-22
+```
+
+The report reads SQLite in read-only mode and writes `review.md` and `review.json`. If `--output-dir` is omitted, it chooses a unique dated directory below `output/daily-review/`. Explicit report directories containing either review artifact are rejected. Baseline classification totals are shown separately from the report window, personal-state filters, and detail limit. Verification records marked irrelevant to target roles, or whose relevance evidence is unavailable, are counted but not presented as actionable leads. Relevance is recovered from the corresponding saved discovery report by stable internal vacancy ID; if that local artifact is unavailable, relevance remains unknown. This preserves the original classification without re-running or changing its rules.
+
+For first integration checks, use a fresh ignored database and small source limits:
 
 ```sh
 job-radar --db-init --db-path output/mvp-v2.1-live-test/history.sqlite3

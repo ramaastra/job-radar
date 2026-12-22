@@ -77,3 +77,13 @@
 - Manual vacancy identity remains conservative: reuse exact verified canonical URLs or an existing strong identity; never merge title-only matches. Preserve provenance and application relationships during metadata corrections.
 - Keep database files, sidecars, backups, private notes, document references, and generated outputs ignored by Git. Tests use synthetic data and temporary/ignored databases only; never populate the production database during validation.
 - Keep the no-additional-cost policy. Do not add a service, dependency, external integration, scheduler, or automated application action.
+
+## MVP v3 local daily review
+
+- `--daily-review` is local-only. Read the SQLite database using a read-only connection; do not create, migrate, or modify it. Missing databases require an explicit prior `--db-init`.
+- Derive consolidated disposition totals using the shared latest-observation-per-vacancy semantics in `job_radar_db.status()`. Count each vacancy once and retain an explicit unclassified category for manual vacancies.
+- Separate verification records marked relevant to target roles from other verification records. Recover the relevance flag only from the saved `jobs.json` for that vacancy's latest observation run, matched by internal vacancy ID; if absent, report relevance as unknown and do not present it as an actionable lead. Do not infer or alter classification.
+- Keep baseline category totals separate from report-window, personal review, terminal application, and detail-limit filtering. Do not alter recommendation scoring based on personal review or application state.
+- Reports are local and private. Never expose email bodies, credentials, personal candidate configuration, or tracking tokens. Write `review.md` and `review.json` only to ignored output paths.
+- Discovery defaults to a unique dated output directory. Any explicit discovery or report output directory that already contains Job Radar artifacts must fail without overwriting. User-selected output paths remain supported when collision-free.
+- Offline report validation uses the isolated live database read-only and synthetic/temporary mutation tests. No source collector, GWS command, network request, or production database write is part of report generation.

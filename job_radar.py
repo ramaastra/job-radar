@@ -28,6 +28,7 @@ TRACKING = {"fbclid", "gclid", "dclid", "msclkid", "ref", "referrer", "source", 
 DEFAULT_SOURCE_CONFIG = ROOT / "config" / "sources.toml"
 DEFAULT_PROFILE = ROOT / "config" / "candidate.toml"
 LOCAL_PROFILE = ROOT / "config" / "candidate.local.toml"
+DEFAULT_OUTPUT_ROOT = ROOT / "output"
 APPLICATION_STATUS_CHOICES = ("preparing","applied","screening","assessment","interview","offer","accepted","rejected","withdrawn")
 
 
@@ -965,6 +966,29 @@ def write_outputs(output_dir, raw, jobs, text):
     (out/"report.md").write_text(text,encoding="utf-8")
 
 
+def _resolve_output_dir(requested, *, kind, explicit):
+    """Choose a collision-free default, or reject explicit artifact collisions."""
+    if kind not in {"discovery", "daily-review"}:
+        raise ValueError("Unknown output type")
+    names=("brave.json","himalayas.json","jobs.json","greenhouse.json","lever.json","ashby.json","gmail.json","report.md") if kind=="discovery" else ("review.md","review.json")
+    if explicit:
+        path=Path(requested).expanduser()
+        if path.exists() and any((path/name).exists() for name in names):
+            raise ValueError(f"Output directory already contains {kind} artifacts: {path}; choose a new --output-dir")
+        return path
+    root=DEFAULT_OUTPUT_ROOT
+    now=datetime.now().astimezone()
+    group=root/"daily-review" if kind=="daily-review" else root/"discovery"
+    parent=group/now.strftime("%Y-%m-%d")
+    base=parent/(("review-" if kind=="daily-review" else "run-")+now.strftime("%H%M%S"))
+    candidate=base
+    suffix=1
+    while candidate.exists():
+        candidate=parent/f"{base.name}-{suffix}"
+        suffix+=1
+    return candidate
+
+
 def _print_database_status(value):
     print(f"Database: {value['path']}")
     print(f"Schema version: {value['schema_version']}")
@@ -1120,7 +1144,7 @@ def main(argv=None):
     parser.add_argument("--dry-run",action="store_true",help="Write empty outputs without network requests")
     parser.add_argument("--plan",action="store_true",help="Print planned Brave queries without requests")
     parser.add_argument("--replay",type=Path,metavar="INPUT_DIR",help="Reprocess saved brave.json and himalayas.json offline")
-    parser.add_argument("--output-dir",type=Path,default=Path("output"))
+    parser.add_argument("--output-dir",type=Path,help="Output directory; existing run artifacts are never overwritten")
     parser.add_argument("--config",type=Path,default=DEFAULT_SOURCE_CONFIG)
     parser.add_argument("--profile",type=Path,default=DEFAULT_PROFILE)
     parser.add_argument("--source",help="Select one configured source id")
@@ -1146,6 +1170,10 @@ def main(argv=None):
     parser.add_argument("--db-init",action="store_true",help="Initialize or validate the local SQLite schema without discovery")
     parser.add_argument("--db-status",action="store_true",help="Show local SQLite database statistics without discovery")
     parser.add_argument("--history",action="store_true",help="Show recent persisted discovery runs")
+    parser.add_argument("--daily-review",action="store_true",help="Generate a read-only local daily review report from SQLite")
+    parser.add_argument("--review-window-days",type=int,default=7,help="Daily review lookback window (1..365 days)")
+    parser.add_argument("--review-limit",type=int,default=30,help="Maximum actionable entries in daily review (1..1000)")
+    parser.add_argument("--include-reviewed",action="store_true",help="Include skipped or archived vacancies in daily review")
     parser.add_argument("--history-limit",type=int,default=10,help="Maximum discovery history rows to display (1..1000)")
     parser.add_argument("--db-path",type=Path,help="SQLite database path (default: <repository>/data/job-radar.sqlite3)")
     parser.add_argument("--add-vacancy",action="store_true",help="Add a manual vacancy locally; no URL is fetched")
@@ -1201,7 +1229,7 @@ def main(argv=None):
         db_command=sum(bool(x) for x in (args.db_init,args.db_status,args.history))
         discovery_flags=(args.dry_run,args.plan,args.plan_ats,args.plan_gmail,args.list_companies,args.ats,args.ats_only,args.gmail,args.gmail_only,args.replay is not None,args.gmail_fixtures is not None,args.ats_fixtures is not None)
         local_note_action=bool(args.note and not args.add_vacancy and not args.review and not args.update_application)
-        local_actions=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,local_note_action,args.apply is not None,args.applications,args.application is not None,args.update_application is not None,args.application_note is not None,args.follow_ups)
+        local_actions=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,local_note_action,args.apply is not None,args.applications,args.application is not None,args.update_application is not None,args.application_note is not None,args.follow_ups,args.daily_review)
         local_requested=any(local_actions)
         if args.live and args.offline: raise ValueError("--live and --offline cannot be combined")
         if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
@@ -1215,6 +1243,26 @@ def main(argv=None):
             if missing: raise ValueError("Replay input is missing " + ", ".join(missing))
             if args.gmail_fixtures and not args.gmail_fixtures.is_dir(): raise ValueError("--gmail-fixtures must point to an existing directory")
             if args.ats_fixtures and not args.ats_fixtures.is_dir(): raise ValueError("--ats-fixtures must point to an existing directory")
+        if args.daily_review:
+            if args.live or args.persist or args.replay or args.gmail_fixtures or args.ats_fixtures or args.gmail or args.gmail_only or args.ats or args.ats_only or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or args.dry_run or args.source or db_command:
+                raise ValueError("--daily-review is local-only and cannot be combined with discovery, replay, database commands, or persistence")
+            if args.limit != 50 or args.review_status or args.classification or args.search or args.vacancy_source or args.application_filter:
+                raise ValueError("Vacancy list filters do not apply to --daily-review; use --review-window-days and --review-limit")
+            import job_radar_review as review
+            import job_radar_db as db
+            try:
+                path=args.db_path or db.DEFAULT_DB_PATH
+                summary=review.build_report(path,window_days=args.review_window_days,limit=args.review_limit,include_reviewed=args.include_reviewed)
+                out=_resolve_output_dir(args.output_dir, kind="daily-review", explicit=args.output_dir is not None)
+                out.mkdir(parents=True,exist_ok=True)
+                (out/"review.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
+                (out/"review.md").write_text(review.render_markdown(summary),encoding="utf-8")
+                print(f"Daily review written: {out/'review.md'} and {out/'review.json'}")
+                print(f"Baseline: {summary['baseline_classification_counts']}; actionable {summary['eligible_actionable_records']}, shown {summary['shown_records']}, omitted {summary['omitted_actionable_records']}")
+                return 0
+            except (db.DatabaseError,ValueError,OSError) as exc:
+                print(f"Daily review error: {exc}")
+                return 1
         if local_requested:
             if args.live or args.persist or db_command or args.replay or args.gmail_fixtures or args.ats_fixtures or args.gmail or args.gmail_only or args.ats or args.ats_only or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or args.dry_run or args.source:
                 raise ValueError("Local tracking commands cannot be combined with discovery, replay, planning, --persist, or --live options")
@@ -1312,6 +1360,7 @@ def main(argv=None):
             from job_radar_ats import ASHBY_AGGREGATION_RESTRICTION
             raise ValueError(ASHBY_AGGREGATION_RESTRICTION)
         start=time.monotonic();discovered=datetime.now(timezone.utc).isoformat();gmail_meta=None
+        args.output_dir=_resolve_output_dir(args.output_dir,kind="discovery",explicit=args.output_dir is not None)
         mode="offline replay" if args.replay else "dry run" if args.dry_run else "live"
         # Every collection branch reports the same optional-source shape, even when a source is skipped.
         ats_meta={"enabled":False,"requests":0,"budget":args.max_ats_requests,"plan":ats_plan,"statuses":{}}
