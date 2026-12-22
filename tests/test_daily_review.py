@@ -45,8 +45,136 @@ def test_daily_review_distinguishes_relevant_other_and_unknown_verification(tmp_
     assert "Relevant verification leads | 1" in review.render_markdown(snapshot)
 
 
+def test_higher_priority_stretch_categories_fill_limit_before_verification(tmp_path):
+    path=tmp_path/"priority.sqlite3"; db.initialize(path)
+    out=tmp_path/"prior"; out.mkdir()
+    rows=[]
+    for i,category in enumerate(("Stretch opportunity","Stretch opportunity","Requires verification","Requires verification")):
+        rows.append({"title":f"Role {i}","company":"Synthetic","location":"Indonesia","source":["fixture"],"source_ids":["fixture"],
+          "recommendation_category":category,"relevant_vacancy":category=="Requires verification","vacancy_status":"individual vacancy"})
+    result=_persist(path,rows,str(out))
+    saved=[{"persistent_vacancy_id":x["vacancy_id"],"relevant_vacancy":j["relevant_vacancy"]} for j,x in zip(rows,result["outcomes"])]
+    (out/"jobs.json").write_text(json.dumps(saved))
+    report=review.build_report(path,limit=3,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert [x["category"] for x in report["entries"]]==["Stretch opportunity","Stretch opportunity","Relevant verification"]
+    assert report["omitted_by_category"]=={"Recommended":0,"Stretch opportunity":0,"Relevant verification":1}
+
+
 def test_markdown_escapes_untrusted_vacancy_text():
     assert "![remote]" not in review._md("![remote](https://example.invalid/pixel)")
+
+
+def test_missing_historical_report_makes_relevance_unknown_without_guessing(tmp_path):
+    path=tmp_path/"missing-report.sqlite3"; db.initialize(path)
+    out=tmp_path/"historical"; out.mkdir()
+    rows=[{"title":f"Verification {i}","company":"Synthetic","location":"Indonesia","source":["fixture"],"source_ids":["fixture"],
+      "recommendation_category":"Requires verification","relevant_vacancy":i==0,"vacancy_status":"individual vacancy"} for i in range(3)]
+    result=_persist(path,rows,str(out))
+    (out/"jobs.json").write_text(json.dumps([{"persistent_vacancy_id":x["vacancy_id"],"relevant_vacancy":j["relevant_vacancy"]} for j,x in zip(rows,result["outcomes"])]))
+    before=review.build_report(path,limit=30,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    (out/"jobs.json").unlink()
+    after=review.build_report(path,limit=30,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert before["baseline_classification_counts"]["relevant_verification"]==1
+    assert after["baseline_classification_counts"]["relevant_verification"]==0
+    assert after["baseline_classification_counts"]["relevance_unknown"]==3
+    assert after["entries"]==[]
+
+
+def test_report_shows_preparing_application_followups_and_redacts_private_data(tmp_path):
+    path=tmp_path/"private.sqlite3"; db.initialize(path)
+    vacancy=db.add_manual_vacancy(path,title="Support role for recruiter jane@example.invalid",employer="Example Co",source="referral")
+    app=db.create_application(path,vacancy["vacancy_id"],status="preparing",follow_up_date="2026-12-23",cv_reference="/home/private/cv-secret.pdf",cover_letter_reference="https://docs.google.com/document/d/private-secret/edit")
+    db.update_application(path,app["id"],note="Recruiter phone +62 812 3456 7890; private note")
+    report=review.build_report(path,as_of=datetime(2026,12,22,17,30,tzinfo=timezone.utc),timezone_name="Asia/Makassar")
+    markdown=review.render_markdown(report)
+    payload=json.dumps(report)
+    assert report["follow_up_counts"]=={"overdue":0,"today":1,"upcoming":0}
+    assert report["follow_ups"][0]["status"]=="preparing"
+    assert "due today: 1" in markdown and "preparing" in markdown
+    for secret in ("jane@example.invalid","+62 812 3456 7890","/home/private","cv-secret.pdf","private-secret","private note",str(path.resolve())):
+        assert secret not in payload and secret not in markdown
+    assert "database_path" not in report
+    canonical=db.canonicalize_url("https://jobs.example/role/22?job_id=22&token=personal-secret&utm_source=private")
+    assert canonical=="https://jobs.example/role/22?job_id=22"
+    assert "personal-secret" not in canonical
+
+
+def test_followup_calendar_boundaries_and_terminal_application_exclusion(tmp_path):
+    path=tmp_path/"followups.sqlite3"; db.initialize(path)
+    for i,(status,due) in enumerate((("preparing","2026-12-22"),("applied","2026-12-23"),("interview","2026-12-24"),("rejected","2026-12-23"))):
+        vacancy=db.add_manual_vacancy(path,title=f"Role {i}",source="synthetic")
+        db.create_application(path,vacancy["vacancy_id"],status=status,follow_up_date=due)
+    report=review.build_report(path,as_of=datetime(2026,12,22,17,30,tzinfo=timezone.utc),timezone_name="Asia/Makassar")
+    assert report["follow_up_counts"]=={"overdue":1,"today":1,"upcoming":1}
+    assert all(x["status"]!="rejected" for x in report["follow_ups"])
+
+
+def test_skipped_archived_terminal_and_preparing_states_are_independent(tmp_path):
+    path=tmp_path/"states.sqlite3"; db.initialize(path)
+    out=tmp_path/"prior"; out.mkdir()
+    rows=[{"title":f"Relevant role {i}","company":"Synthetic","location":"Jakarta","source":["fixture"],"source_ids":["fixture"],
+      "recommendation_category":"Requires verification","relevant_vacancy":True,"vacancy_status":"individual vacancy"} for i in range(3)]
+    result=_persist(path,rows,str(out))
+    (out/"jobs.json").write_text(json.dumps([{"persistent_vacancy_id":x["vacancy_id"],"relevant_vacancy":True} for x in result["outcomes"]]))
+    db.add_review_event(path,1,review_status="skipped")
+    db.add_review_event(path,2,review_status="archived")
+    db.create_application(path,2,status="rejected",follow_up_date="2026-12-23")
+    db.create_application(path,3,status="preparing",follow_up_date="2026-12-23")
+    hidden=review.build_report(path,window_days=30,limit=10,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    visible=review.build_report(path,window_days=30,limit=10,as_of=datetime(2026,12,22,tzinfo=timezone.utc),include_reviewed=True)
+    assert hidden["filtered_records"]["reviewed"]==2
+    assert len(hidden["entries"])==1 and hidden["entries"][0]["application_status"]=="preparing"
+    assert len(visible["entries"])==2
+    assert hidden["follow_ups"][0]["status"]=="preparing"
+
+
+def test_replay_observation_is_labeled_and_output_write_failure_is_clean(tmp_path):
+    path=tmp_path/"replay.sqlite3"; db.initialize(path)
+    out=tmp_path/"replay-artifact"; out.mkdir()
+    rows=[{"title":"Replay role","company":"Synthetic","location":"Indonesia","source":["fixture"],"source_ids":["fixture"],
+      "recommendation_category":"Stretch opportunity","relevant_vacancy":True,"vacancy_status":"individual vacancy"}]
+    result=_persist(path,rows,str(out))
+    (out/"jobs.json").write_text(json.dumps([{"persistent_vacancy_id":result["outcomes"][0]["vacancy_id"],"relevant_vacancy":True}]))
+    report=review.build_report(path,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert report["entries"][0]["last_observation_mode"]=="offline replay"
+    bad_output=tmp_path/"not-a-directory"; bad_output.write_text("preserve")
+    before=hashlib.sha256(path.read_bytes()).hexdigest()
+    assert jr.main(["--offline","--daily-review","--db-path",str(path),"--output-dir",str(bad_output)])==1
+    assert bad_output.read_text()=="preserve"
+    assert hashlib.sha256(path.read_bytes()).hexdigest()==before
+
+
+def test_daily_review_distinguishes_unchanged_and_meaningfully_updated_observations(tmp_path):
+    path=tmp_path/"changes.sqlite3"; db.initialize(path)
+    out=tmp_path/"reports"; out.mkdir()
+    item={"title":"Backend Developer","company":"Synthetic","location":"Jakarta","description":"A synthetic software vacancy with stable identity and enough description to preserve exact matching across executions.",
+      "source":["himalayas"],"source_ids":["himalayas"],"vacancy_id":"stable-1","recommendation_category":"Stretch opportunity","relevant_vacancy":True,"vacancy_status":"individual vacancy"}
+    first=_persist(path,[dict(item)],str(out))
+    vacancy_id=first["outcomes"][0]["vacancy_id"]
+    for expected,description in (("unchanged",item["description"]),("updated",item["description"]+" Updated scope.")):
+        current=dict(item,description=description)
+        run=db.begin_run(path,mode="offline replay",started_at="2026-12-21T00:00:00+00:00",output_directory=str(out))
+        result=db.persist_run(path,run,[current],completed_at="2026-12-21T00:01:00+00:00",mode="offline replay",metrics={},errors=[],output_directory=str(out))
+        assert result["outcomes"][0]["change_type"]==expected
+        (out/"jobs.json").write_text(json.dumps([{"persistent_vacancy_id":vacancy_id,"relevant_vacancy":True}]))
+    report=review.build_report(path,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert report["entries"][0]["last_change_type"]=="updated"
+    assert report["entries"][0]["last_observation_mode"]=="offline replay"
+
+
+def test_lookback_window_includes_exact_local_boundary_and_counts_older_backlog(tmp_path):
+    path=tmp_path/"window.sqlite3"; db.initialize(path)
+    out=tmp_path/"prior"; out.mkdir()
+    rows=[{"title":f"Role {i}","company":"Synthetic","location":"Indonesia","source":["fixture"],"source_ids":["fixture"],
+      "recommendation_category":"Requires verification","relevant_vacancy":True,"vacancy_status":"individual vacancy"} for i in range(2)]
+    result=_persist(path,rows,str(out))
+    (out/"jobs.json").write_text(json.dumps([{"persistent_vacancy_id":x["vacancy_id"],"relevant_vacancy":True} for x in result["outcomes"]]))
+    with db.connect(path,create=False) as connection:
+        connection.execute("UPDATE vacancies SET last_seen_at=? WHERE id=?",("2026-12-15T17:30:00+00:00",result["outcomes"][0]["vacancy_id"]))
+        connection.execute("UPDATE vacancies SET last_seen_at=? WHERE id=?",("2026-12-15T17:29:59+00:00",result["outcomes"][1]["vacancy_id"]))
+    report=review.build_report(path,window_days=7,limit=10,as_of=datetime(2026,12,22,17,30,tzinfo=timezone.utc),timezone_name="Asia/Makassar")
+    assert len(report["entries"])==1
+    assert report["filtered_records"]["outside_window"]==1
 
 
 def test_daily_review_cli_is_read_only_and_writes_both_formats(tmp_path):
@@ -58,6 +186,11 @@ def test_daily_review_cli_is_read_only_and_writes_both_formats(tmp_path):
     assert hashlib.sha256(path.read_bytes()).hexdigest()==before
     with sqlite3.connect(path) as connection:
         assert connection.execute("select count(*) from discovery_runs").fetchone()[0]==0
+    payload=json.loads((output/"review.json").read_text())
+    assert payload["baseline_classification_counts"]["total"]==0
+    markdown=(output/"review.md").read_text()
+    assert "Total consolidated | 0" in markdown
+    assert review.render_markdown(payload)==markdown
 
 
 def test_daily_review_refuses_output_collision_and_missing_database(tmp_path):

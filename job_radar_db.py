@@ -573,12 +573,13 @@ def _run_summary(row):
 def current_vacancy_observations(connection):
     """Return exactly one latest observation (or an explicit unknown) per vacancy."""
     return connection.execute("""SELECT v.*, COALESCE(o.disposition,'Unknown') AS disposition,
-      o.run_id, o.observed_at,
+      o.run_id, o.observed_at, o.change_type AS last_change_type, dr.mode AS last_observation_mode,
       COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,
       (SELECT r.note FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.note IS NOT NULL ORDER BY r.id DESC LIMIT 1) AS review_note,
-      a.id AS application_id, a.status AS application_status
+      a.id AS application_id, a.status AS application_status, a.next_follow_up_at
       FROM vacancies v
       LEFT JOIN observations o ON o.id=(SELECT MAX(x.id) FROM observations x WHERE x.vacancy_id=v.id)
+      LEFT JOIN discovery_runs dr ON dr.id=o.run_id
       LEFT JOIN applications a ON a.id=(SELECT MAX(x.id) FROM applications x WHERE x.vacancy_id=v.id)
       ORDER BY v.last_seen_at DESC, v.id DESC""").fetchall()
 

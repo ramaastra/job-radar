@@ -1252,7 +1252,8 @@ def main(argv=None):
             import job_radar_db as db
             try:
                 path=args.db_path or db.DEFAULT_DB_PATH
-                summary=review.build_report(path,window_days=args.review_window_days,limit=args.review_limit,include_reviewed=args.include_reviewed)
+                timezone_name=load_profile(args.profile).get("candidate_timezone","Asia/Makassar")
+                summary=review.build_report(path,window_days=args.review_window_days,limit=args.review_limit,include_reviewed=args.include_reviewed,timezone_name=timezone_name)
                 out=_resolve_output_dir(args.output_dir, kind="daily-review", explicit=args.output_dir is not None)
                 out.mkdir(parents=True,exist_ok=True)
                 (out/"review.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
