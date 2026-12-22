@@ -581,8 +581,11 @@ def status(path=DEFAULT_DB_PATH):
         recent_row = connection.execute("SELECT * FROM discovery_runs ORDER BY started_at DESC,id DESC LIMIT 1").fetchone()
         successful = connection.execute("SELECT * FROM discovery_runs WHERE status='succeeded' ORDER BY started_at DESC,id DESC LIMIT 1").fetchone()
         dispositions = {}
-        for row in connection.execute("SELECT disposition,COUNT(*) AS n FROM observations WHERE id IN (SELECT MAX(id) FROM observations GROUP BY vacancy_id)"):
-            dispositions[row["disposition"] or "Unknown"] = row["n"]
+        for row in connection.execute("""SELECT COALESCE(o.disposition,'Unknown') AS disposition,COUNT(v.id) AS n
+            FROM vacancies v
+            LEFT JOIN observations o ON o.id=(SELECT MAX(x.id) FROM observations x WHERE x.vacancy_id=v.id)
+            GROUP BY COALESCE(o.disposition,'Unknown')"""):
+            dispositions[row["disposition"]] = row["n"]
         reviews={row["review_status"]:row["n"] for row in connection.execute("SELECT COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,COUNT(*) AS n FROM vacancies v GROUP BY review_status")}
         applications={row["status"]:row["n"] for row in connection.execute("SELECT status,COUNT(*) AS n FROM applications GROUP BY status")}
         application_events=connection.execute("SELECT COUNT(*) FROM application_events").fetchone()[0]

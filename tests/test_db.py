@@ -95,6 +95,31 @@ def test_read_only_status_does_not_create_or_migrate(tmp_path):
     with sqlite3.connect(old) as connection: assert connection.execute("PRAGMA user_version").fetchone()[0]==1
 
 
+def test_status_dispositions_group_latest_observation_once_and_include_manual_unknown(tmp_path):
+    path=make_db(tmp_path)
+    assert db.status(path)["current_dispositions"]=={}
+    first=[
+        job("First role",external="disp-1",recommendation_category="Requires verification"),
+        job("Second role",external="disp-2",recommendation_category="Excluded"),
+        job("Third role",external="disp-3",recommendation_category="Stretch opportunity"),
+        job("Fourth role",external="disp-4",recommendation_category="Stretch opportunity"),
+    ]
+    persist(path,first,when="2026-01-01T00:01:00+00:00")
+    latest=[
+        job("First role",external="disp-1",recommendation_category="Excluded"),
+        job("Second role",external="disp-2",recommendation_category="Excluded"),
+        job("Third role",external="disp-3",recommendation_category="Requires verification"),
+        job("Fourth role",external="disp-4",recommendation_category="Stretch opportunity"),
+    ]
+    persist(path,latest,when="2026-01-02T00:01:00+00:00")
+    db.add_manual_vacancy(path,title="Manual unclassified role")
+    value=db.status(path)
+    assert value["current_dispositions"]=={
+        "Excluded":2,"Requires verification":1,"Stretch opportunity":1,"Unknown":1
+    }
+    assert sum(value["current_dispositions"].values())==value["vacancies"]==5
+
+
 def test_newer_schema_is_rejected_without_modification(tmp_path):
     path = tmp_path / "future.sqlite3"
     with sqlite3.connect(path) as connection: connection.execute("PRAGMA user_version=22")
