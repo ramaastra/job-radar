@@ -1,0 +1,31 @@
+{
+  "id": "synthetic-linked-in-metadata-fixture",
+  "internalDate": "1766451600000",
+  "payload": {
+    "mimeType": "multipart/alternative",
+    "headers": [
+      {
+        "name": "From",
+        "value": "Job Alerts <jobalerts-noreply@linkedin.com>"
+      },
+      {
+        "name": "Subject",
+        "value": "New jobs matching your search"
+      }
+    ],
+    "parts": [
+      {
+        "mimeType": "text/plain",
+        "body": {
+          "data": "QmFja2VuZCBFbmdpbmVlcgpUcmF2ZWxva2EgwrcgSmFrYXJ0YSBNZXRyb3BvbGl0YW4gQXJlYQpTb2Z0d2FyZSBFbmdpbmVlcgpNU0JVIEtvbnN1bHRhbiDCtyBKYWthcnRhLCBJbmRvbmVzaWEgKE9uLXNpdGUpCkludGVncmF0aW9uIERldmVsb3BlcgpKYWthcnRhIE1ldHJvcG9saXRhbiBBcmVh"
+        }
+      },
+      {
+        "mimeType": "text/html",
+        "body": {
+          "data": "PGh0bWw-PGJvZHk-Cjx0YWJsZT48dHI-PHRkPjxhIGNsYXNzPSJmb250LWJvbGQiIGhyZWY9Imh0dHBzOi8vd3d3LmxpbmtlZGluLmNvbS9jb21tL2pvYnMvdmlldy80NDg4MTc2NjM5LyI-QmFja2VuZCBFbmdpbmVlcjwvYT48L3RkPjwvdHI-PHRyPjx0ZD48cCBjbGFzcz0iam9iLWNhcmQtZmxhdm9yX19kZXRhaWwiPkFjdGl2ZWx5IHJlY3J1aXRpbmc8L3A-PHAgY2xhc3M9ImpvYi1jYXJkLWZsYXZvcl9fZGV0YWlsIj5UcmF2ZWxva2EgwrcgSmFrYXJ0YSBNZXRyb3BvbGl0YW4gQXJlYTwvcD48L3RkPjwvdHI-PC90YWJsZT4KPHRhYmxlPjx0cj48dGQ-PGEgY2xhc3M9ImZvbnQtYm9sZCIgaHJlZj0iaHR0cHM6Ly93d3cubGlua2VkaW4uY29tL2NvbW0vam9icy92aWV3LzQ1MDM2MDM2NjAvIj5Tb2Z0d2FyZSBFbmdpbmVlcjwvYT48L3RkPjwvdHI-PHRyPjx0ZD48cCBjbGFzcz0iam9iLWNhcmQtZmxhdm9yX19kZXRhaWwiPkFjdGl2ZWx5IHJlY3J1aXRpbmc8L3A-PHAgY2xhc3M9ImpvYi1jYXJkLWZsYXZvcl9fZGV0YWlsIj5NU0JVIEtvbnN1bHRhbiDCtyBKYWthcnRhLCBJbmRvbmVzaWEgKE9uLXNpdGUpPC9wPjwvdGQ-PC90cj48L3RhYmxlPgo8dGFibGU-PHRyPjx0ZD48YSBjbGFzcz0iZm9udC1ib2xkIiBocmVmPSJodHRwczovL3d3dy5saW5rZWRpbi5jb20vY29tbS9qb2JzL3ZpZXcvNDUwMzM5MjkwNi8iPkludGVncmF0aW9uIERldmVsb3BlcjwvYT48L3RkPjwvdHI-PHRyPjx0ZD48cCBjbGFzcz0iam9iLWNhcmQtZmxhdm9yX19kZXRhaWwiPkFjdGl2ZWx5IHJlY3J1aXRpbmc8L3A-PHAgY2xhc3M9ImpvYi1jYXJkLWZsYXZvcl9fZGV0YWlsIj5KYWthcnRhIE1ldHJvcG9saXRhbiBBcmVhPC9wPjwvdGQ-PC90cj48L3RhYmxlPgo8L2JvZHk-PC9odG1sPg"
+        }
+      }
+    ]
+  }
+}

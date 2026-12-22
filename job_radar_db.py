@@ -225,9 +225,34 @@ def classification_snapshot(job, record):
             if not isinstance(value,str) or value.casefold().startswith(private_prefixes): continue
             safe=_safe_classification_text(value)[:500]
             if safe: reasons.append(safe)
+    raw_requirements=job.get("qualification_requirements")
+    requirements=[]
+    if isinstance(raw_requirements,list):
+        for item in raw_requirements:
+            if not isinstance(item,dict): continue
+            technology=item.get("technology")
+            level=item.get("level")
+            if isinstance(technology,str) and level in {"mandatory","preferred","contextual"}:
+                requirement={"technology":_safe_classification_text(technology)[:100],"level":level}
+                alternative=item.get("alternative_group")
+                if isinstance(alternative,str): requirement["alternative_group"]=_safe_classification_text(alternative)[:200]
+                requirements.append(requirement)
+    experience=job.get("experience_requirement")
+    if isinstance(experience,dict):
+        minimum=experience.get("minimum_years")
+        experience={"minimum_years":minimum if isinstance(minimum,int) and not isinstance(minimum,bool) and 0<=minimum<=80 else None,
+          "type":experience.get("type") if experience.get("type") in {"mandatory","preferred"} else None}
+        if experience["minimum_years"] is None: experience=None
+    else: experience=None
     snapshot={"format_version":CLASSIFICATION_SNAPSHOT_VERSION,"recommendation_category":category,
       "relevant_vacancy":relevant,"classification_reasons":list(dict.fromkeys(reasons)),
       "verification_requirements":list(dict.fromkeys(verification)),
+      "qualification_requirements":requirements if isinstance(raw_requirements,list) else None,
+      "qualification_requirements_status":("extracted" if requirements else "no_explicit_requirements_extracted" if record.get("description") else "description_unavailable") if isinstance(raw_requirements,list) else ("description_available_but_not_extracted" if record.get("description") else "description_unavailable"),
+      "experience_requirement":experience,
+      "seniority":_safe_classification_text(job.get("seniority"))[:100] if isinstance(job.get("seniority"),str) and job.get("seniority").strip() else None,
+      "seniority_classification":_safe_classification_text(job.get("seniority_status"))[:100] if isinstance(job.get("seniority_status"),str) and job.get("seniority_status").strip() else None,
+      "indonesia_eligibility":_safe_classification_text(job.get("indonesia_eligibility"))[:160] if isinstance(job.get("indonesia_eligibility"),str) and job.get("indonesia_eligibility").strip() else None,
       "role_category":job.get("role_category") if isinstance(job.get("role_category"),str) else None,
       "relevance_score":job.get("relevance_score") if isinstance(job.get("relevance_score"),int) and not isinstance(job.get("relevance_score"),bool) else None,
       "information_confidence":job.get("information_confidence") if isinstance(job.get("information_confidence"),int) and not isinstance(job.get("information_confidence"),bool) else None,

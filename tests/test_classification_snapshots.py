@@ -67,6 +67,22 @@ def test_fresh_schema_v3_and_persisted_snapshot_leave_content_hash_semantics_unc
     assert "SecretProfileValue" not in json.dumps(snapshot)
 
 
+def test_snapshot_preserves_available_vacancy_qualification_evidence_without_candidate_match_data(tmp_path):
+    path=tmp_path/"qualification-snapshot.sqlite3";db.initialize(path)
+    item=_job(qualification_requirements=[{"technology":"Python","level":"mandatory"},{"technology":"PostgreSQL","level":"preferred"}],
+      experience_requirement={"minimum_years":3,"type":"mandatory"},seniority="Mid-level",
+      indonesia_eligibility="remote and explicitly eligible from Indonesia",professional_technology_matches=["CandidateOnlySecret"])
+    _persist(path,item,str(tmp_path/"run"))
+    with db.connect(path,create=False) as c:
+        saved=json.loads(c.execute("SELECT classification_snapshot_json FROM observations").fetchone()[0])
+    assert saved["qualification_requirements"]==item["qualification_requirements"]
+    assert saved["qualification_requirements_status"]=="extracted"
+    assert saved["experience_requirement"]==item["experience_requirement"]
+    assert saved["seniority"]=="Mid-level"
+    assert saved["indonesia_eligibility"]=="remote and explicitly eligible from Indonesia"
+    assert "CandidateOnlySecret" not in json.dumps(saved)
+
+
 def test_unknown_relevance_is_persisted_explicitly_and_classification_only_rediscovery_is_unchanged(tmp_path):
     path=tmp_path/"unknown.sqlite3";db.initialize(path)
     item=_job();item.pop("relevant_vacancy")

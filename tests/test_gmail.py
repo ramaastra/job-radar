@@ -118,6 +118,16 @@ def test_linkedin_structural_cards_reject_cta_badge_and_location_elements():
     assert parsed["vacancies"][1]["salary"] and parsed["vacancies"][1]["employment_type"] and parsed["vacancies"][1]["posting_date"]=="2025-05-14"
 
 
+def test_linkedin_badges_are_not_employers_and_supported_combined_company_location_is_split():
+    parsed=gmail.parse_message(sample("linkedin-employer-location-corrections.json"))
+    assert parsed["status"]=="parsed" and len(parsed["vacancies"])==3
+    first,second,third=parsed["vacancies"]
+    assert (first["company"],first["location"])==("Traveloka","Jakarta Metropolitan Area")
+    assert (second["company"],second["location"])==("MSBU Konsultan","Jakarta, Indonesia (On-site)")
+    assert third["company"] is None and third["location"]=="Jakarta Metropolitan Area"
+    assert all(x["company"]!="Actively recruiting" for x in parsed["vacancies"])
+
+
 def test_unsupported_linkedin_html_does_not_fallback_to_cta_text():
     message=sample("linkedin-alert.json")
     htmlpart=next(x for x in message["payload"]["parts"] if x["mimeType"]=="text/html")

@@ -157,7 +157,7 @@ class _Tree(HTMLParser):
 
 
 CTA_RE=re.compile(r"(?i)^(?:apply(?: now| with resume(?:\s*&\s*profile)?)?|view (?:job|all jobs)|see all jobs|learn more|sign in|save job)$")
-HIRING_BADGE_RE=re.compile(r"(?i)^(?:this company is actively hiring|actively hiring|urgent hiring|hiring now)$")
+HIRING_BADGE_RE=re.compile(r"(?i)^(?:this company is actively hiring|actively hiring|actively recruiting|urgent hiring|hiring now)$")
 NAV_RE=re.compile(r"(?i)^(?:manage (?:your )?alerts?|unsubscribe|privacy(?: policy)?|terms(?: of use)?|help(?: center)?|edit profile|see all jobs|learn why we included this)$")
 LOCATION_ONLY_RE=re.compile(r"(?i)^(?:kecamatan|kelurahan|kabupaten|kota)\s+[\w\s-]+$")
 SALARY_RE=re.compile(r"(?i)(?:\brp\s*[\d.,]+|\bidr\s*[\d.,]+|\$\s*[\d,.]+|salary\s*[:：]|gaji\s*[:：])")
@@ -370,7 +370,7 @@ def parse_message(message):
         company_validated=location_validated=False
         if platform=="linkedin" and container:
             employer_nodes=[n.text() for n in _walk(container) if n.tag=="p" and "job-card-flavor__detail" in n.attrs.get("class","")]
-            company=next((x for x in employer_nodes if valid_gmail_employer(x)),None)
+            company=next((x for x in employer_nodes if valid_gmail_employer(x) and not is_indonesian_location(x)),None)
             company_validated=bool(company)
             location=next((n.text() for n in _walk(container) if n.tag=="p" and is_indonesian_location(n.text())),None)
             location_validated=bool(location)
@@ -396,6 +396,12 @@ def parse_message(message):
                 match=re.search(r"(?i)\b(full[ -]?time|part[ -]?time|contract(?:or)?|permanent|internship|temporary)\b",line)
                 if match: employment=match.group(1)
             if description is None and len(line)>45 and not re.search(r"(?i)apply|lamar|view job|salary|gaji|unsubscribe|privacy|terms",line): description=line[:500]
+        if platform=="linkedin" and location and " · " in location:
+            possible_company,possible_location=(x.strip() for x in location.split(" · ",1))
+            locality=re.sub(r"\s*\((?:on[- ]site|hybrid|remote)\)\s*$","",possible_location,flags=re.I)
+            if valid_gmail_employer(possible_company) and is_indonesian_location(locality):
+                company=possible_company;company_validated=True
+                location=possible_location;location_validated=True
         if company is not None and not valid_gmail_employer(company): company=None; company_validated=False
         if location is not None and not is_indonesian_location(location): location=None; location_validated=False
         date_match=re.search(r"(?i)\b(?:posted|diposting|tanggal posting)\s*(?:on|at|pada)?\s*[:,-]?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4})", " ".join(evidence_lines))

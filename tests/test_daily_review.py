@@ -64,6 +64,108 @@ def test_markdown_escapes_untrusted_vacancy_text():
     assert "![remote]" not in review._md("![remote](https://example.invalid/pixel)")
 
 
+def test_url_export_keeps_valid_public_ids_and_uuids_but_removes_tracking_and_rejects_unsafe_urls():
+    assert review._safe_export_url("https://www.linkedin.com/comm/jobs/view/4488176639/")=="https://www.linkedin.com/comm/jobs/view/4488176639"
+    assert review._safe_export_url("https://himalayas.app/companies/bjak/jobs/full-stack-engineer-7474907005").endswith("7474907005")
+    assert review._safe_export_url("https://jobs.lever.co/example/123e4567-e89b-42d3-a456-426614174000")
+    assert review._safe_export_url("https://id.indeed.com/rc/clk/dl?jk=abc12345&trackingId=personal") == "https://id.indeed.com/rc/clk/dl?jk=abc12345"
+    assert review._safe_export_url("https://jobs.example/role/abcdef0123456789abcdef0123456789") is None
+    assert review._safe_export_url("https://user:pass@jobs.example/role/backend") is None
+    assert review._safe_export_url("javascript:alert(1)") is None
+    assert review._safe_export_text("Call +62 812 3456 7890") == "Call [contact redacted]"
+
+
+def test_report_exports_url_counts_search_hints_qualification_evidence_and_no_partial_urls(tmp_path):
+    path=tmp_path/"qualifications.sqlite3";db.initialize(path)
+    out=tmp_path/"saved";out.mkdir()
+    rows=[]
+    for i in range(3):
+        rows.append({"title":f"Backend vacancy {i}","company":"Example Employer","location":"Jakarta, Indonesia",
+          "description":"Build production backend services with Python and PostgreSQL. Minimum 3 years experience required. "+("Detailed role scope. "*45),
+          "source":["himalayas"],"source_ids":["himalayas"],"vacancy_id":f"qual-{i}","vacancy_status":"individual vacancy",
+          "original_job_url":"https://www.linkedin.com/comm/jobs/view/4488176639" if i==0 else "https://jobs.example/track/personal-token" if i==1 else None,
+          "recommendation_category":"Stretch opportunity","relevant_vacancy":True,"qualification_requirements":[
+            {"technology":"Python","level":"mandatory"},{"technology":"PostgreSQL","level":"preferred"}],
+          "experience_requirement":{"minimum_years":3,"type":"mandatory"},"seniority":"Mid-level","seniority_status":"mid_level",
+          "employment_type":"Full Time","work_arrangement":"Remote","indonesia_eligibility":"remote and explicitly eligible from Indonesia",
+          "salary":"IDR 20,000,000","relevance_score":70,"information_confidence":80,
+          "scoring_reasons":["mandatory technologies identified: python","preferred technology requirements: candidate-private value"],
+          "verification_requirements":["verify schedule"]})
+    result=_persist(path,rows,str(out))
+    summary=review.build_report(path,window_days=30,limit=1,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    first=summary["entries"][0]
+    assert first["url"]=="https://www.linkedin.com/comm/jobs/view/4488176639"
+    assert first["description_truncated"] and first["description_excerpt"].endswith("…")
+    assert first["required_technologies"]==["Python"] and first["preferred_technologies"]==["PostgreSQL"]
+    assert first["experience_requirement"]=={"minimum_years":3,"type":"mandatory"}
+    assert first["seniority"]=="Mid-level" and first["employment_type"]=="Full Time" and first["work_arrangement"]=="Remote"
+    assert first["salary"]=="IDR 20,000,000"
+    assert all("candidate-private" not in json.dumps(x) for x in summary["entries"])
+    assert all(x["manual_search_hint"] for x in summary["omitted_entries"])
+    assert summary["url_export_counts"]=={"valid_intact":1,"unavailable":0,"unsafe_suppressed":0,"corrupted_by_sanitization":0}
+    omitted=summary["omitted_entries"]
+    assert all(x["url"] is None for x in omitted)
+    assert all("track" not in str(x["manual_search_hint"]).casefold() for x in omitted)
+
+
+def test_historical_linkedin_badges_are_suppressed_and_only_supported_location_pairs_are_split(tmp_path):
+    path=tmp_path/"historical-linkedin.sqlite3";db.initialize(path)
+    rows=[]
+    for i,location in enumerate(("Traveloka · Jakarta Metropolitan Area","MSBU Konsultan · Jakarta, Indonesia (On-site)","Jakarta Metropolitan Area")):
+        rows.append({"title":f"Synthetic LinkedIn role {i}","company":"Actively recruiting","location":location,
+          "description":"Synthetic role evidence for display-only historical correction.","source":["gmail:linkedin"],"source_ids":["gmail:linkedin"],
+          "vacancy_id":f"linkedin-display-{i}","vacancy_status":"individual vacancy","recommendation_category":"Requires verification","relevant_vacancy":True})
+    out=tmp_path/"prior";out.mkdir();_persist(path,rows,str(out))
+    report=review.build_report(path,window_days=30,limit=10,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    by_title={x["title"]:x for x in report["entries"]}
+    assert by_title["Synthetic LinkedIn role 0"]["employer"]=="Traveloka"
+    assert by_title["Synthetic LinkedIn role 0"]["location"]=="Jakarta Metropolitan Area"
+    assert by_title["Synthetic LinkedIn role 1"]["employer"]=="MSBU Konsultan"
+    assert by_title["Synthetic LinkedIn role 1"]["location"]=="Jakarta, Indonesia (On-site)"
+    assert by_title["Synthetic LinkedIn role 2"]["employer"]=="Unknown employer"
+
+
+def test_historical_gmail_location_prefix_is_removed_only_when_it_matches_validated_employer(tmp_path):
+    path=tmp_path/"historical-location.sqlite3";db.initialize(path);out=tmp_path/"prior";out.mkdir()
+    rows=[{"title":"Synthetic ATM Engineer","company":"Example Employer","location":"Example Employer - Jakarta",
+      "source":["gmail:indeed_digest"],"source_ids":["gmail:indeed_digest"],"vacancy_id":"historical-prefix",
+      "vacancy_status":"individual vacancy","recommendation_category":"Requires verification","relevant_vacancy":True}]
+    _persist(path,rows,str(out))
+    report=review.build_report(path,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert report["entries"][0]["employer"]=="Example Employer"
+    assert report["entries"][0]["location"]=="Jakarta"
+
+
+def test_latest_run_summary_and_preparing_applications_are_local_and_sanitized(tmp_path):
+    path=tmp_path/"operations.sqlite3";db.initialize(path)
+    out=tmp_path/"saved";out.mkdir()
+    result=_persist(path,[{"title":"Preparing vacancy","company":"Synthetic Employer","source":["synthetic"],"source_ids":["synthetic"],"vacancy_status":"individual vacancy","recommendation_category":"Requires verification","relevant_vacancy":True}],str(out))
+    vacancy=result["outcomes"][0]["vacancy_id"]
+    db.create_application(path,vacancy,status="preparing")
+    summary=review.build_report(path,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
+    assert len(summary["preparing_applications"])==1
+    assert summary["preparing_applications"][0]["next_follow_up_at"] is None
+    assert summary["latest_discovery_run"]["status"]=="succeeded"
+    markdown=review.render_markdown(summary)
+    assert markdown.index("## Application follow-ups")<markdown.index("## Preparing applications")<markdown.index("## Recent opportunity overview")
+    assert review.render_markdown(summary)==markdown
+
+
+def test_long_country_list_is_summarized_without_claiming_conflicting_indonesia_eligibility(tmp_path):
+    path=tmp_path/"wide-geo.sqlite3";db.initialize(path);out=tmp_path/"prior";out.mkdir()
+    countries="Indonesia, China, Japan, Australia, Singapore, Malaysia, Thailand, Vietnam, Philippines, India, Pakistan, Nepal, Bhutan, Bangladesh, Sri Lanka"
+    row={"title":"Backend Engineer (China)","company":"Synthetic Employer","location":countries,"description":"Synthetic public role description.",
+      "source":["himalayas"],"source_ids":["himalayas"],"vacancy_id":"geo-conflict","vacancy_status":"individual vacancy",
+      "recommendation_category":"Requires verification","relevant_vacancy":True,
+      "indonesia_eligibility":"remote and explicitly eligible from Indonesia",
+      "verification_requirements":["verify title location China against structured Indonesia eligibility"]}
+    _persist(path,[row],str(out))
+    item=review.build_report(path,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))["entries"][0]
+    assert item["location"].startswith("Multi-country location list; Indonesia is named")
+    assert item["geographic_eligibility"]=="Conflicting location evidence; verify eligibility"
+    assert countries==item["location_evidence"]
+
+
 def test_daily_review_does_not_depend_on_historical_report_artifacts(tmp_path):
     path=tmp_path/"missing-report.sqlite3"; db.initialize(path)
     out=tmp_path/"historical"; out.mkdir()
