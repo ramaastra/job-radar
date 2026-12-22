@@ -43,7 +43,7 @@ def test_schema_initialization_is_idempotent_versioned_and_foreign_keys_enabled(
     path = tmp_path / "private" / "history.sqlite3"
     assert db.initialize(path) == path.resolve()
     assert db.initialize(path) == path.resolve()
-    assert db.schema_version(path) == 2
+    assert db.schema_version(path) == 3
     with db.connect(path, create=False) as connection:
         assert connection.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         with pytest.raises(sqlite3.IntegrityError):
@@ -67,13 +67,14 @@ def make_populated_v1(path):
 def test_schema_v1_migration_preserves_discovery_data_and_ids(tmp_path):
     path=tmp_path/"v1.sqlite3";make_populated_v1(path)
     assert db.initialize(path)==path.resolve()
-    assert db.schema_version(path)==2
+    assert db.schema_version(path)==3
     with db.connect(path,create=False) as connection:
         assert tuple(connection.execute("SELECT id,current_content_hash FROM vacancies").fetchone())==(7,"hash")
         assert tuple(connection.execute("SELECT id,vacancy_id,external_id FROM vacancy_sources").fetchone())==(11,7,"himalayas")
         assert tuple(connection.execute("SELECT id,status,output_directory FROM discovery_runs").fetchone())==(13,"succeeded","/tmp/old")
         assert tuple(connection.execute("SELECT id,vacancy_id,run_id,content_hash FROM observations").fetchone())==(17,7,13,"hash")
         assert connection.execute("SELECT COUNT(*) FROM applications").fetchone()[0]==0
+        assert connection.execute("SELECT classification_snapshot_json FROM observations WHERE id=17").fetchone()[0] is None
 
 
 def test_failed_v1_migration_rolls_back_without_changing_existing_records(tmp_path,monkeypatch):
@@ -84,6 +85,47 @@ def test_failed_v1_migration_rolls_back_without_changing_existing_records(tmp_pa
         assert connection.execute("PRAGMA user_version").fetchone()[0]==1
         assert connection.execute("SELECT id,title,current_content_hash FROM vacancies").fetchone()==(7,"Preserved Vacancy","hash")
         assert connection.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='applications'").fetchone()[0]==0
+
+
+def make_populated_v2(path):
+    connection=sqlite3.connect(path)
+    connection.executescript("BEGIN EXCLUSIVE;"+db.SCHEMA+db.APPLICATION_SCHEMA+"PRAGMA user_version=2; COMMIT;")
+    connection.executescript("""
+      INSERT INTO vacancies(id,title,first_seen_at,last_seen_at,last_changed_at,current_content_hash,current_record_json) VALUES(7,'Preserved Vacancy','first','last','changed','hash','{}');
+      INSERT INTO vacancy_sources(id,vacancy_id,source,identity_namespace,external_id,first_seen_at,last_seen_at) VALUES(11,7,'himalayas','source','himalayas','first','last');
+      INSERT INTO discovery_runs(id,started_at,completed_at,mode,status,metrics_json,errors_json,output_directory) VALUES(13,'start','finish','offline replay','succeeded','{}','[]','/tmp/v2');
+      INSERT INTO observations(id,vacancy_id,run_id,observed_at,content_hash,record_json,disposition,change_type) VALUES(17,7,13,'observed','hash','{}','Requires verification','new');
+      INSERT INTO vacancy_reviews(id,vacancy_id,review_status,note,created_at) VALUES(19,7,'shortlisted','preserve this note','reviewed');
+      INSERT INTO applications(id,vacancy_id,status,channel,submitted_at,created_at,updated_at,status_changed_at,next_follow_up_at,cv_reference,cover_letter_reference) VALUES(23,7,'preparing','email','2026-12-10','created','updated','changed','2026-12-30','cv-ref','cover-ref');
+      INSERT INTO application_events(id,application_id,event_type,previous_status,new_status,note,event_at,metadata_json) VALUES(29,23,'created',NULL,'preparing','keep event','created','{}');
+    """)
+    connection.commit();connection.close()
+
+
+def test_schema_v2_to_v3_migration_preserves_discovery_and_application_history(tmp_path):
+    path=tmp_path/"v2.sqlite3";make_populated_v2(path)
+    assert db.initialize(path)==path.resolve()
+    assert db.initialize(path)==path.resolve()
+    assert db.schema_version(path)==3
+    with db.connect(path,create=False) as connection:
+        assert tuple(connection.execute("SELECT id,title,current_content_hash FROM vacancies").fetchone())==(7,"Preserved Vacancy","hash")
+        assert tuple(connection.execute("SELECT id,vacancy_id,external_id FROM vacancy_sources").fetchone())==(11,7,"himalayas")
+        assert tuple(connection.execute("SELECT id,status,output_directory FROM discovery_runs").fetchone())==(13,"succeeded","/tmp/v2")
+        assert tuple(connection.execute("SELECT id,vacancy_id,run_id,content_hash,change_type,classification_snapshot_json FROM observations").fetchone())==(17,7,13,"hash","new",None)
+        assert tuple(connection.execute("SELECT id,vacancy_id,review_status,note FROM vacancy_reviews").fetchone())==(19,7,"shortlisted","preserve this note")
+        assert tuple(connection.execute("SELECT id,vacancy_id,status,submitted_at,next_follow_up_at,cv_reference,cover_letter_reference FROM applications").fetchone())==(23,7,"preparing","2026-12-10","2026-12-30","cv-ref","cover-ref")
+        assert tuple(connection.execute("SELECT id,application_id,event_type,note FROM application_events").fetchone())==(29,23,"created","keep event")
+        assert connection.execute("PRAGMA foreign_key_check").fetchall()==[]
+
+
+def test_failed_v2_to_v3_migration_rolls_back(tmp_path,monkeypatch):
+    path=tmp_path/"v2.sqlite3";make_populated_v2(path)
+    monkeypatch.setitem(db.MIGRATIONS,3,"ALTER TABLE observations ADD COLUMN broken TEXT; ALTER TABLE absent ADD COLUMN fail TEXT;")
+    with pytest.raises(db.DatabaseError): db.initialize(path)
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0]==2
+        assert "classification_snapshot_json" not in {r[1] for r in connection.execute("PRAGMA table_info(observations)")}
+        assert connection.execute("SELECT id FROM applications").fetchone()[0]==23
 
 
 def test_read_only_status_does_not_create_or_migrate(tmp_path):
@@ -363,7 +405,7 @@ def test_cli_database_only_commands_do_not_call_collectors(tmp_path,monkeypatch,
     assert jr.main(["--db-status","--db-path",str(path)])==0
     assert jr.main(["--history","--history-limit","3","--db-path",str(path)])==0
     output=capsys.readouterr().out
-    assert "Schema version: 2" in output and "Consolidated vacancies: 0" in output and "No discovery history." in output
+    assert "Schema version: 3" in output and "Consolidated vacancies: 0" in output and "No discovery history." in output
 
 
 def test_cli_replay_requires_isolated_database_and_never_initializes_default(tmp_path,monkeypatch):

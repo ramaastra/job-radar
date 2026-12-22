@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = ROOT / "data" / "job-radar.sqlite3"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 BUSY_TIMEOUT_MS = 5000
 
 
@@ -120,7 +120,9 @@ CREATE INDEX application_events_type_idx ON application_events(event_type, event
 CREATE TRIGGER application_events_no_update BEFORE UPDATE ON application_events BEGIN SELECT RAISE(ABORT,'application event history is append-only'); END;
 CREATE TRIGGER application_events_no_delete BEFORE DELETE ON application_events BEGIN SELECT RAISE(ABORT,'application event history is append-only'); END;
 """
-MIGRATIONS = {1: SCHEMA, 2: APPLICATION_SCHEMA}
+CLASSIFICATION_SNAPSHOT_SCHEMA = "ALTER TABLE observations ADD COLUMN classification_snapshot_json TEXT;"
+MIGRATIONS = {1: SCHEMA, 2: APPLICATION_SCHEMA, 3: CLASSIFICATION_SNAPSHOT_SCHEMA}
+CLASSIFICATION_SNAPSHOT_VERSION = 1
 
 CONTENT_FIELDS = (
     "title", "company", "location", "canonical_url", "posting_date", "description",
@@ -197,6 +199,167 @@ def sanitized_record(job):
     if application:
         record["application_url"] = application
     return record
+
+
+def classification_snapshot(job, record):
+    """Persist only the classification evidence needed to reproduce local review."""
+    relevant=job.get("relevant_vacancy")
+    if not isinstance(relevant,bool): relevant=None
+    category=job.get("recommendation_category")
+    if not isinstance(category,str) or category not in {"Recommended","Stretch opportunity","Requires verification","Secondary opportunity","Excluded"}:
+        category=None
+    verification=[]
+    raw_verification=job.get("verification_requirements")
+    if isinstance(raw_verification,list):
+        verification=[_safe_classification_text(value)[:500] for value in raw_verification if isinstance(value,str) and _safe_classification_text(value)]
+    reasons=[]
+    for field in ("exclusion_reasons","eligibility_reasons"):
+        values=job.get(field)
+        if isinstance(values,list): reasons.extend(_safe_classification_text(value)[:500] for value in values if isinstance(value,str) and _safe_classification_text(value))
+    role_reason=job.get("role_reason")
+    if isinstance(role_reason,str) and role_reason.strip(): reasons.append(_safe_classification_text(role_reason)[:500])
+    private_prefixes=("preferred technology requirements:","professional technology evidence:","personal-project technology evidence:")
+    scoring=job.get("scoring_reasons")
+    if isinstance(scoring,list):
+        for value in scoring:
+            if not isinstance(value,str) or value.casefold().startswith(private_prefixes): continue
+            safe=_safe_classification_text(value)[:500]
+            if safe: reasons.append(safe)
+    snapshot={"format_version":CLASSIFICATION_SNAPSHOT_VERSION,"recommendation_category":category,
+      "relevant_vacancy":relevant,"classification_reasons":list(dict.fromkeys(reasons)),
+      "verification_requirements":list(dict.fromkeys(verification)),
+      "role_category":job.get("role_category") if isinstance(job.get("role_category"),str) else None,
+      "relevance_score":job.get("relevance_score") if isinstance(job.get("relevance_score"),int) and not isinstance(job.get("relevance_score"),bool) else None,
+      "information_confidence":job.get("information_confidence") if isinstance(job.get("information_confidence"),int) and not isinstance(job.get("information_confidence"),bool) else None,
+      "role_relevance_score":job.get("role_relevance_score") if isinstance(job.get("role_relevance_score"),int) and not isinstance(job.get("role_relevance_score"),bool) else None,
+      "qualification_alignment_score":job.get("qualification_alignment_score") if isinstance(job.get("qualification_alignment_score"),int) and not isinstance(job.get("qualification_alignment_score"),bool) else None,
+      "geographic_eligibility_score":job.get("geographic_eligibility_score") if isinstance(job.get("geographic_eligibility_score"),int) and not isinstance(job.get("geographic_eligibility_score"),bool) else None,
+      "evidence_provenance":{"source_ids":list(record.get("source_ids",[])) if isinstance(record.get("source_ids"),list) else [],
+        "source":list(record.get("source",[])) if isinstance(record.get("source"),list) else []}}
+    rules_version=job.get("classification_rules_version")
+    if isinstance(rules_version,(str,int)) and not isinstance(rules_version,bool): snapshot["classification_rules_version"]=rules_version
+    return snapshot
+
+
+def _safe_classification_text(value):
+    text=_safe_text(value)
+    text=re.sub(r"(?<!\w)(?:\+?\d[\d().\-\s]{7,}\d)(?!\w)","[contact omitted]",text)
+    text=re.sub(r"(?i)\b(?:bearer\s+\S+|(?:access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password|api[_ -]?key)\s*[:=]\s*\S+)","[credential omitted]",text)
+    text=re.sub(r"(?i)(?:/home/|/Users/|/private/|/tmp/|[A-Z]:\\)[^\s,;]+","[path omitted]",text)
+    return text
+
+
+def _backfill_evidence(job, observation, run, source_run, source_observation, evidence_db_path):
+    if not isinstance(job,dict): return "conflicting",None
+    if job.get("persistent_vacancy_id")!=observation["vacancy_id"]: return "conflicting",None
+    if job.get("discovery_status")!=observation["change_type"]: return "conflicting",None
+    if job.get("recommendation_category")!=observation["disposition"]: return "conflicting",None
+    if content_hash(sanitized_record(job))!=observation["content_hash"]: return "conflicting",None
+    if source_observation is None or source_run is None: return "conflicting",None
+    if source_run["mode"]!=run["mode"] or source_run["status"]!=run["status"] or Path(source_run["output_directory"] or "").resolve()!=Path(run["output_directory"] or "").resolve():
+        return "conflicting",None
+    if tuple(source_observation[key] for key in ("content_hash","disposition","change_type")) != tuple(observation[key] for key in ("content_hash","disposition","change_type")):
+        return "conflicting",None
+    report_path=Path(run["output_directory"] or "")/"report.md"
+    jobs_path=Path(run["output_directory"] or "")/"jobs.json"
+    if not report_path.is_file() or not jobs_path.is_file(): return "missing",None
+    try:
+        report=report_path.read_text(encoding="utf-8")
+        db_match=re.search(r"(?m)^- Database: (.+)$",report)
+        run_match=re.search(r"(?m)^- Run ID: (\d+)\s*$",report)
+        status_match=re.search(r"(?m)^- Persistence status: (\w+)\s*$",report)
+        if not db_match or not run_match or not status_match: return "conflicting",None
+        recorded_database=db_match.group(1).strip().strip("`")
+        if Path(recorded_database).expanduser().resolve()!=Path(evidence_db_path).expanduser().resolve(): return "conflicting",None
+        if int(run_match.group(1))!=observation["run_id"] or status_match.group(1)!=run["status"] or run["status"] not in {"succeeded","partial"}: return "conflicting",None
+        payload=json.loads(jobs_path.read_text(encoding="utf-8"))
+        if not isinstance(payload,list): return "conflicting",None
+    except (OSError,ValueError,TypeError,json.JSONDecodeError):
+        return "missing",None
+    matches=[item for item in payload if isinstance(item,dict) and item.get("persistent_vacancy_id")==observation["vacancy_id"]]
+    if not matches: return "missing",None
+    if len(matches)>1: return "ambiguous",None
+    snapshot=classification_snapshot(matches[0],observation["record"])
+    if snapshot["recommendation_category"]!=observation["disposition"]: return "conflicting",None
+    return "matched",snapshot
+
+
+def backfill_classification(path, *, evidence_db_path=None, dry_run=False):
+    """Backfill snapshots only from run-associated report evidence matching stored observations."""
+    schema_version(path)
+    evidence_path=Path(evidence_db_path or path).expanduser().resolve()
+    db_path=Path(path).expanduser().resolve()
+    if dry_run:
+        try:
+            target=sqlite3.connect(f"file:{db_path}?mode=ro",uri=True,timeout=BUSY_TIMEOUT_MS/1000)
+        except sqlite3.OperationalError as exc:
+            raise DatabaseError("Could not open database for read-only classification backfill") from exc
+        target.row_factory=sqlite3.Row
+    else:
+        target=connect(path,create=False)
+    evidence=None
+    try:
+        evidence=sqlite3.connect(f"file:{evidence_path}?mode=ro",uri=True,timeout=BUSY_TIMEOUT_MS/1000)
+        evidence.row_factory=sqlite3.Row
+        source_schema=evidence.execute("PRAGMA user_version").fetchone()[0]
+        if source_schema not in {2,3}:
+            raise DatabaseError(f"Evidence database schema version {source_schema} is unsupported for backfill")
+        target_rows=target.execute("""SELECT o.*,r.output_directory,r.mode,r.status,v.current_record_json
+          FROM observations o JOIN discovery_runs r ON r.id=o.run_id JOIN vacancies v ON v.id=o.vacancy_id ORDER BY o.id""").fetchall()
+        source_rows={}
+        source_runs={}
+        for row in target_rows:
+            source_rows[(row["run_id"],row["vacancy_id"])]=evidence.execute("SELECT content_hash,disposition,change_type FROM observations WHERE id=? AND run_id=? AND vacancy_id=?",(row["id"],row["run_id"],row["vacancy_id"])).fetchone()
+            source_runs[row["run_id"]]=evidence.execute("SELECT mode,status,output_directory FROM discovery_runs WHERE id=?",(row["run_id"],)).fetchone()
+        counts={key:0 for key in ("eligible","matched","backfilled","already_populated","missing","ambiguous","conflicting")}
+        pending=[]
+        for row in target_rows:
+            if row["classification_snapshot_json"]:
+                try: existing=json.loads(row["classification_snapshot_json"])
+                except json.JSONDecodeError: existing=None
+                if isinstance(existing,dict) and existing.get("format_version")==CLASSIFICATION_SNAPSHOT_VERSION and existing.get("recommendation_category")==row["disposition"]:
+                    counts["already_populated"]+=1
+                else: counts["conflicting"]+=1
+                continue
+            counts["eligible"]+=1
+            source_observation=source_rows[(row["run_id"],row["vacancy_id"])]
+            run={"id":row["run_id"],"output_directory":row["output_directory"],"mode":row["mode"],"status":row["status"]}
+            path_to_jobs=Path(run["output_directory"] or "")/"jobs.json"
+            if not path_to_jobs.is_file():
+                counts["missing"]+=1;continue
+            try: data=json.loads(path_to_jobs.read_text(encoding="utf-8"))
+            except (OSError,json.JSONDecodeError):
+                counts["missing"]+=1;continue
+            if not isinstance(data,list):
+                counts["conflicting"]+=1;continue
+            matches=[item for item in data if isinstance(item,dict) and item.get("persistent_vacancy_id")==row["vacancy_id"]]
+            if len(matches)>1:
+                counts["ambiguous"]+=1;continue
+            if not matches:
+                counts["missing"]+=1;continue
+            record=json.loads(row["record_json"] or "{}")
+            classification={key:row[key] for key in ("content_hash","disposition","change_type","run_id","vacancy_id")}
+            classification["record"]=record
+            outcome,snapshot=_backfill_evidence(matches[0],classification,run,source_runs.get(row["run_id"]),source_observation,evidence_path)
+            counts[outcome]+=1
+            if outcome=="matched": pending.append((row["id"],_json(snapshot)))
+        if not dry_run and pending:
+            evidence.close();evidence=None
+            target.execute("BEGIN IMMEDIATE")
+            for observation_id,snapshot_json in pending:
+                updated=target.execute("UPDATE observations SET classification_snapshot_json=? WHERE id=? AND classification_snapshot_json IS NULL",(snapshot_json,observation_id)).rowcount
+                if updated!=1: raise DatabaseError("Observation changed while classification backfill was being applied")
+            target.commit();counts["backfilled"]=len(pending)
+        return {**counts,"total_observations":len(target_rows),"dry_run":bool(dry_run),"database_path":str(db_path)}
+    except DatabaseError:
+        if target.in_transaction: target.rollback()
+        raise
+    except sqlite3.Error as exc:
+        if target.in_transaction: target.rollback()
+        raise DatabaseError(f"Could not backfill classification snapshots ({type(exc).__name__})") from exc
+    finally:
+        if evidence is not None: evidence.close()
+        target.close()
 
 
 def content_hash(record):
@@ -436,6 +599,9 @@ def persist_run(path, run_id, jobs, *, completed_at, mode, metrics, errors, outp
                 conflicts.append({"index": index, "reason": "record has no usable title; skipped"})
                 continue
             digest = content_hash(incoming)
+            snapshot=classification_snapshot(job,incoming)
+            if snapshot["recommendation_category"] is not None and snapshot["recommendation_category"] != job.get("recommendation_category"):
+                raise DatabaseError("Classification snapshot disposition does not match the observation")
             identities = _all_identities(job, incoming, mode=mode)
             matches = _identity_matches(connection, identities)
             external_matches = {vid for (_, namespace, _), vid in matches.items() if namespace not in {"source", "url"} and not namespace.startswith("fallback:")}
@@ -513,8 +679,8 @@ def persist_run(path, run_id, jobs, *, completed_at, mode, metrics, errors, outp
                     )
             disposition = job.get("recommendation_category")
             connection.execute(
-                "INSERT INTO observations(vacancy_id,run_id,observed_at,content_hash,record_json,disposition,change_type) VALUES(?,?,?,?,?,?,?)",
-                (vacancy_id, run_id, observed_at, digest, _json(incoming), disposition, change),
+                "INSERT INTO observations(vacancy_id,run_id,observed_at,content_hash,record_json,disposition,change_type,classification_snapshot_json) VALUES(?,?,?,?,?,?,?,?)",
+                (vacancy_id, run_id, observed_at, digest, _json(incoming), disposition, change, _json(snapshot)),
             )
             counts[change] += 1
             outcomes.append({"index": index, "vacancy_id": vacancy_id, "change_type": change})
@@ -573,7 +739,7 @@ def _run_summary(row):
 def current_vacancy_observations(connection):
     """Return exactly one latest observation (or an explicit unknown) per vacancy."""
     return connection.execute("""SELECT v.*, COALESCE(o.disposition,'Unknown') AS disposition,
-      o.run_id, o.observed_at, o.change_type AS last_change_type, dr.mode AS last_observation_mode,
+      o.run_id, o.observed_at, o.change_type AS last_change_type, o.classification_snapshot_json, dr.mode AS last_observation_mode,
       COALESCE((SELECT r.review_status FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.review_status IS NOT NULL ORDER BY r.id DESC LIMIT 1),'unreviewed') AS review_status,
       (SELECT r.note FROM vacancy_reviews r WHERE r.vacancy_id=v.id AND r.note IS NOT NULL ORDER BY r.id DESC LIMIT 1) AS review_note,
       a.id AS application_id, a.status AS application_status, a.next_follow_up_at
