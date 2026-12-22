@@ -197,11 +197,17 @@ def test_discovery_replay_preserves_review_and_application_state(tmp_path):
     vacancy_id=int(json.loads((output/"jobs.json").read_text())[0]["persistent_vacancy_id"])
     db.add_review_event(path,vacancy_id,review_status="shortlisted",note="Synthetic review")
     app=db.create_application(path,vacancy_id,status="screening")
+    db.update_application(path,app["id"],channel="email",application_url="https://example.test/application/123",submitted_at="2026-12-20",cv_reference="synthetic/cv.pdf",cover_letter_reference="synthetic/letter.pdf",follow_up_date="2026-12-30",note="Synthetic application note")
     before=len(app and db.get_application(path,app["id"])["events"])
     assert jr.main(["--offline","--replay",str(input_dir),"--persist","--db-path",str(path),"--output-dir",str(tmp_path/"again")])==0
     vacancy=db.get_vacancy(path,vacancy_id);application=db.get_application(path,app["id"])
     assert vacancy["review_status"]=="shortlisted"
     assert application["status"]=="screening" and len(application["events"])==before
+    assert application["channel"]=="email" and application["application_url"]=="https://example.test/application/123"
+    assert application["submitted_at"]=="2026-12-20" and application["cv_reference"]=="synthetic/cv.pdf"
+    assert application["cover_letter_reference"]=="synthetic/letter.pdf" and application["next_follow_up_at"]=="2026-12-30"
+    assert any(event["note"]=="Synthetic application note" for event in application["events"])
+    assert any(event["note"]=="Synthetic review" for event in vacancy["review_history"])
     report=(tmp_path/"again"/"report.md").read_text()
     assert "Personal review: shortlisted" in report and "Application progress: #1 screening" in report
 
