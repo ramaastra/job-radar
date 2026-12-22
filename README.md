@@ -210,7 +210,7 @@ Replay is labeled as replay in run history; its execution timestamps describe th
 
 ## MVP v2 local application tracking
 
-MVP v2 extends the same local SQLite database to schema version 2. Run `--db-init` explicitly to create a new database or migrate an existing version 1 database. Migration adds application tables in a transaction and preserves all discovery rows and IDs. Read-only commands do not create a database or perform migrations. Existing databases are never recreated or destructively migrated.
+MVP v2 and v3 use SQLite schema version 3. `--db-init` explicitly creates a database or migrates schema v1/v2 non-destructively. Version 3 adds a nullable versioned classification snapshot to observations; it preserves existing vacancy, observation, source, run, review, application, and event IDs. Daily review and other read-only commands never create or migrate databases. A schema v2 database requires `--db-init` before review. The migration does not backfill classification evidence automatically.
 
 Job Radar keeps three state dimensions separate:
 
@@ -271,7 +271,33 @@ job-radar --offline --daily-review --db-path output/mvp-v2.1-live-test/history.s
 
 The report reads SQLite in read-only mode and writes `review.md` and `review.json`. If `--output-dir` is omitted, it chooses a unique dated directory below `output/daily-review/`. Explicit report directories containing either review artifact are rejected. Baseline classification totals are shown separately from the report window, personal-state filters, and detail limit. The detail priority is Recommended, Stretch opportunity, then relevant verification leads. Other verification records and records with unknown relevance are counted but not presented as actionable leads. Active application follow-ups are listed separately with overdue/today/upcoming buckets using the configured candidate timezone; terminal applications are omitted. Application notes and CV/cover-letter references are not exported. Reports do not include the database path or other local absolute paths.
 
-Relevance, verification considerations, and score tie-breakers are recovered from the corresponding saved discovery report by stable internal vacancy ID; they are not stored in the current schema v2 observation payload. If that artifact is unavailable, relevance remains unknown. A database-only backup therefore cannot reproduce all current daily review selections unless the matching saved discovery reports are also retained at their recorded paths. No migration or classification backfill is performed automatically. The report window is based on last-seen time; records outside the window are counted as filtered rather than shown in a separate backlog section.
+Each observation stores a format-versioned, sanitized classification snapshot: relevance or explicit unknown, disposition, role category, safe classification/verification reasons, existing score/confidence fields, and source provenance. Snapshot metadata is excluded from vacancy content hashes, so classification-only changes do not mark vacancy content as updated. Unavailable classification rules versions remain absent. Raw Gmail data, credentials, personal profile lists, and candidate-specific technology match strings are not included.
+
+For schema v2 databases, use `--db-init` followed by explicit backfill. Backfill requires the target database and (for a copied database) the original evidence database path. Dry-run is read-only. Evidence must come from that run's recorded output directory, name the same database and run in `report.md`, and match the exact observation ID, content hash, disposition, and change type in `jobs.json`. Missing evidence stays unknown; ambiguous or conflicting evidence is skipped and counted. Existing snapshots are never overwritten. Example on an isolated copy:
+
+```sh
+job-radar --db-init --db-path output/isolated/history.sqlite3
+job-radar --offline --backfill-classification --dry-run \
+  --db-path output/isolated/history.sqlite3 \
+  --evidence-db-path output/original/history.sqlite3
+job-radar --offline --backfill-classification \
+  --db-path output/isolated/history.sqlite3 \
+  --evidence-db-path output/original/history.sqlite3
+```
+
+After backfill, daily review reads classification only from SQLite and no longer opens historical report files. A database-only backup is sufficient for report reproduction once required snapshots are populated. Retain historical reports until backfill is complete; unavailable or unverifiable historical evidence remains unknown.
+
+The report window uses last-seen timestamps. Older actionable records appear in a separate backlog summary and do not consume the recent detail limit. Detailed backlog entries are opt-in and limited independently:
+
+```sh
+job-radar --offline --daily-review --db-path output/isolated/history.sqlite3
+job-radar --offline --daily-review --include-backlog --backlog-limit 15 \
+  --db-path output/isolated/history.sqlite3
+```
+
+The recent limit defaults to 30; backlog detail defaults to 15. Backlog order is Recommended, Stretch opportunity, then relevant verification, with the existing score, confidence, and vacancy-ID tie-breakers. Skipped/archived vacancies, active applications, unrelated or unknown-relevance records, and terminal applications without an interested/shortlisted review are excluded. Older postings are not assumed open: each backlog entry asks the user to verify current availability. The always-present summary reports eligible counts, categories, detail omissions, and first-seen range. Shortlisted/interested vacancies remain visible when older. Follow-ups are independent of both limits.
+
+The JSON report adds `backlog_summary`, `backlog_entries`, `follow_ups`, and `report_format_version: 2`; these additions are additive. Markdown and JSON derive from the same sanitized report model. Pattern-based contact/path redaction is not exhaustive; known tracking query parameters are removed by URL canonicalization, but opaque personalized tokens embedded in unusual URL paths may not be detectable.
 
 For first integration checks, use a fresh ignored database and small source limits:
 

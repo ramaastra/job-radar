@@ -22,7 +22,7 @@ def _read_only(path):
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version != db.SCHEMA_VERSION:
         connection.close()
-        raise db.DatabaseError(f"Database schema version {version} is not supported; run --db-init explicitly")
+        raise db.DatabaseError(f"Daily review requires SQLite schema version {db.SCHEMA_VERSION}; found {version}. Run --db-init explicitly to migrate.")
     return connection
 
 
@@ -31,27 +31,19 @@ def load_snapshot(path):
     connection = _read_only(path)
     try:
         rows = db.current_vacancy_observations(connection)
-        runs = {r["id"]: r["output_directory"] for r in connection.execute("SELECT id,output_directory FROM discovery_runs")}
         records=[]
         for row in rows:
             item=dict(row)
             try: item["record"] = json.loads(item.pop("current_record_json"))
             except (TypeError, json.JSONDecodeError): item["record"] = {}
             item["classification"] = None
-            directory=runs.get(item.get("run_id"))
-            report_path=Path(directory)/"jobs.json" if directory else None
-            if report_path and report_path.is_file():
-                try:
-                    for saved in json.loads(report_path.read_text(encoding="utf-8")):
-                        if saved.get("persistent_vacancy_id")==item["id"]:
-                            item["classification"]={"relevant":saved.get("relevant_vacancy"),
-                              "role_category":saved.get("role_category"),
-                              "verification_requirements":saved.get("verification_requirements") or [],
-                              "relevance_score":saved.get("relevance_score"),
-                              "information_confidence":saved.get("information_confidence")}
-                            break
-                except (OSError, TypeError, json.JSONDecodeError):
-                    pass
+            try: saved=json.loads(item.get("classification_snapshot_json") or "null")
+            except (TypeError,json.JSONDecodeError): saved=None
+            if isinstance(saved,dict) and saved.get("format_version")==db.CLASSIFICATION_SNAPSHOT_VERSION and saved.get("recommendation_category")==item.get("disposition"):
+                item["classification"]={"relevant":saved.get("relevant_vacancy") if isinstance(saved.get("relevant_vacancy"),bool) else None,
+                  "role_category":saved.get("role_category"),"classification_reasons":saved.get("classification_reasons",[]),
+                  "verification_requirements":saved.get("verification_requirements",[]),"relevance_score":saved.get("relevance_score"),
+                  "information_confidence":saved.get("information_confidence")}
             records.append(item)
         followups=[dict(r) for r in connection.execute("""SELECT a.id AS application_id,a.vacancy_id,a.status,a.next_follow_up_at,
           v.title,v.employer FROM applications a JOIN vacancies v ON v.id=a.vacancy_id
@@ -64,9 +56,29 @@ def load_snapshot(path):
         connection.close()
 
 
-def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=False, timezone_name="Asia/Makassar"):
+def _entry(item,label,*,backlog=False):
+    classification=item.get("classification") or {}
+    return {"vacancy_id":item["id"],"category":label,"title":item["record"].get("title") or "Unknown title",
+      "employer":item["record"].get("company") or "Unknown employer","location":item["record"].get("location") or "Unknown location",
+      "source":item["record"].get("source",[]),"url":item.get("canonical_url"),"review_status":item["review_status"],
+      "application_status":item.get("application_status"),"last_observation_mode":item.get("last_observation_mode"),
+      "last_change_type":item.get("last_change_type"),"next_follow_up_at":item.get("next_follow_up_at"),
+      "last_seen_at":item["last_seen_at"],"first_seen_at":item["first_seen_at"],
+      "verification_requirements":classification.get("verification_requirements",[]),
+      "availability_note":"Older vacancy; current availability needs verification" if backlog else None}
+
+
+def _sort_items(items):
+    priority={"Recommended":0,"Stretch opportunity":1,"Relevant verification":2}
+    return sorted(items,key=lambda pair:(priority[pair[0]],
+      -int((pair[1].get("classification") or {}).get("relevance_score") or 0),
+      -int((pair[1].get("classification") or {}).get("information_confidence") or 0),pair[1]["id"]))
+
+
+def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=False, include_backlog=False, backlog_limit=15, timezone_name="Asia/Makassar"):
     if not 1 <= window_days <= 365: raise db.DatabaseError("Review window must be between 1 and 365 days")
     if not 1 <= limit <= 1000: raise db.DatabaseError("Review detail limit must be between 1 and 1000")
+    if not 1 <= backlog_limit <= 1000: raise db.DatabaseError("Backlog detail limit must be between 1 and 1000")
     try: local_zone=ZoneInfo(timezone_name)
     except (ZoneInfoNotFoundError,TypeError) as exc: raise db.DatabaseError("Candidate timezone is invalid") from exc
     as_of=as_of or datetime.now(local_zone)
@@ -86,7 +98,7 @@ def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=
       "unclassified":len(dispositions.get("Unknown",[])),"total":len(records)}
     buckets=[("Recommended",dispositions["Recommended"]),("Stretch opportunity",dispositions["Stretch opportunity"]),
       ("Relevant verification",relevant_verification)]
-    selected=[]; filtered={"outside_window":0,"reviewed":0,"terminal_application":0}
+    selected=[];backlog=[];filtered={"outside_window":0,"reviewed":0,"terminal_application":0}
     for label,items in buckets:
         for item in items:
             try:
@@ -94,16 +106,23 @@ def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=
             except (ValueError, TypeError):
                 seen=datetime.min.replace(tzinfo=timezone.utc)
             if seen < cutoff:
-                filtered["outside_window"]+=1; continue
+                if item.get("review_status") in {"skipped","archived"}: continue
+                status=item.get("application_status")
+                review_status=item.get("review_status")
+                if status not in (None,*db.TERMINAL_APPLICATION_STATUSES): continue
+                if status in db.TERMINAL_APPLICATION_STATUSES and review_status not in {"interested","shortlisted"}: continue
+                backlog.append((label,item));continue
             if not include_reviewed and item.get("review_status") in {"skipped","archived"}:
                 filtered["reviewed"]+=1; continue
             if item.get("application_status") in db.TERMINAL_APPLICATION_STATUSES:
                 filtered["terminal_application"]+=1; continue
             selected.append((label,item))
-    selected.sort(key=lambda pair: ({"Recommended":0,"Stretch opportunity":1,"Relevant verification":2}[pair[0]],
-      -int((pair[1].get("classification") or {}).get("relevance_score") or 0),
-      -int((pair[1].get("classification") or {}).get("information_confidence") or 0), pair[1]["id"]))
+    selected=_sort_items(selected)
+    backlog=_sort_items(backlog)
     shown=selected[:limit]; omitted=max(0,len(selected)-len(shown))
+    backlog_shown=backlog[:backlog_limit] if include_backlog else []
+    first_seen_dates=[str(item.get("first_seen_at")) for _,item in backlog if item.get("first_seen_at")]
+    backlog_counts={name:sum(label==name for label,_ in backlog) for name,_ in buckets}
     local_today=as_of.astimezone(local_zone).date()
     followups=[]
     for item in snapshot["followups"]:
@@ -114,20 +133,18 @@ def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=
           "next_follow_up_at":item["next_follow_up_at"],"bucket":bucket,"title":item["title"] or "Unknown title",
           "employer":item["employer"] or "Unknown employer"})
     followup_counts={name:sum(x["bucket"]==name for x in followups) for name in ("overdue","today","upcoming")}
-    summary={"as_of":as_of.isoformat(),"timezone":timezone_name,"window_days":window_days,
+    summary={"report_format_version":2,"as_of":as_of.isoformat(),"timezone":timezone_name,"window_days":window_days,
       "baseline_classification_counts":baseline,"eligible_actionable_records":len(selected),"shown_records":len(shown),
       "omitted_actionable_records":omitted,"filtered_records":filtered,
       "omitted_by_category":{name:max(0,sum(1 for label,_ in selected if label==name)-sum(1 for label,_ in shown if label==name)) for name,_ in buckets},
       "omitted_entries":[{"vacancy_id":item["id"],"category":label,"title":item["record"].get("title") or "Unknown title"} for label,item in selected[limit:]],
+      "backlog_summary":{"total_eligible":len(backlog),"unreviewed":sum(item.get("review_status")=="unreviewed" for _,item in backlog),
+        "by_classification":backlog_counts,"displayed":len(backlog_shown),"omitted":len(backlog)-len(backlog_shown),
+        "oldest_first_seen_at":min(first_seen_dates) if first_seen_dates else None,"newest_first_seen_at":max(first_seen_dates) if first_seen_dates else None},
+      "backlog_entries":[_entry(item,label,backlog=True) for label,item in backlog_shown],
       "other_verification_records_not_actionable":len(other_verification),"unknown_relevance_records_not_actionable":len(relevance_unknown),
       "follow_up_counts":followup_counts,"follow_ups":followups,
-      "entries":[{"vacancy_id":item["id"],"category":label,"title":item["record"].get("title") or "Unknown title",
-       "employer":item["record"].get("company") or "Unknown employer","location":item["record"].get("location") or "Unknown location",
-       "source":item["record"].get("source",[]),
-       "url":item.get("canonical_url"),"review_status":item["review_status"],"application_status":item.get("application_status"),
-       "last_observation_mode":item.get("last_observation_mode"),"last_change_type":item.get("last_change_type"),
-       "next_follow_up_at":item.get("next_follow_up_at"),"last_seen_at":item["last_seen_at"],
-       "verification_requirements":(item.get("classification") or {}).get("verification_requirements",[])} for label,item in shown]}
+      "entries":[_entry(item,label) for label,item in shown]}
     _sanitize_summary(summary)
     return summary
 
@@ -161,6 +178,18 @@ def render_markdown(summary):
         lines.extend(["## Omitted entries", "", f"{summary['omitted_actionable_records']} actionable entries were omitted by the detail limit ({counts}).", ""])
         lines.extend([f"- #{item['vacancy_id']} {_md(item['title'])} ({item['category']})" for item in summary["omitted_entries"]])
         lines.append("")
+    backlog=summary["backlog_summary"]
+    lines.extend(["## Older vacancy backlog", "",f"Eligible older vacancies: {backlog['total_eligible']} (unreviewed: {backlog['unreviewed']}).",
+      "By classification: "+", ".join(f"{name}: {count}" for name,count in backlog["by_classification"].items())+".",
+      f"Detailed entries: {backlog['displayed']} shown; {backlog['omitted']} omitted.",
+      f"First-seen range: {backlog['oldest_first_seen_at'] or 'Unknown'} to {backlog['newest_first_seen_at'] or 'Unknown'}.",""])
+    if not summary["backlog_entries"] and backlog["total_eligible"]:
+        lines.extend(["Detailed backlog entries are hidden by default; use `--include-backlog` to display them.",""])
+    for item in summary["backlog_entries"]:
+        lines.extend([f"### Backlog #{item['vacancy_id']} {_md(item['title'])}","",f"- Classification: {item['category']}",
+          f"- Employer: {_md(item['employer'])}",f"- Location: {_md(item['location'])}",
+          f"- Vacancy URL: {item['url'] or 'Unavailable'}",f"- Personal review: {item['review_status']}",
+          f"- {item['availability_note']}",f"- First seen: {item['first_seen_at']}",f"- Last seen: {item['last_seen_at']}",""])
     lines.extend(["## Application follow-ups", "", f"Overdue: {summary['follow_up_counts']['overdue']} · due today: {summary['follow_up_counts']['today']} · upcoming: {summary['follow_up_counts']['upcoming']}", ""])
     for item in summary["follow_ups"]:
         lines.append(f"- {item['bucket'].title()} · #{item['application_id']} ({item['status']}) · vacancy #{item['vacancy_id']} {_md(item['title'])} — {_md(item['employer'])} · {item['next_follow_up_at']}")
@@ -186,7 +215,7 @@ def _safe_export_text(value):
 
 
 def _sanitize_summary(summary):
-    for item in summary["entries"]:
+    for item in summary["entries"]+summary["backlog_entries"]:
         for key in ("title","employer","location"):
             item[key]=_safe_export_text(item[key])
         item["source"]=[_safe_export_text(x) for x in item["source"]] if isinstance(item["source"],list) else _safe_export_text(item["source"])

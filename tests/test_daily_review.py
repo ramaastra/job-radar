@@ -64,7 +64,7 @@ def test_markdown_escapes_untrusted_vacancy_text():
     assert "![remote]" not in review._md("![remote](https://example.invalid/pixel)")
 
 
-def test_missing_historical_report_makes_relevance_unknown_without_guessing(tmp_path):
+def test_daily_review_does_not_depend_on_historical_report_artifacts(tmp_path):
     path=tmp_path/"missing-report.sqlite3"; db.initialize(path)
     out=tmp_path/"historical"; out.mkdir()
     rows=[{"title":f"Verification {i}","company":"Synthetic","location":"Indonesia","source":["fixture"],"source_ids":["fixture"],
@@ -75,9 +75,8 @@ def test_missing_historical_report_makes_relevance_unknown_without_guessing(tmp_
     (out/"jobs.json").unlink()
     after=review.build_report(path,limit=30,window_days=30,as_of=datetime(2026,12,22,tzinfo=timezone.utc))
     assert before["baseline_classification_counts"]["relevant_verification"]==1
-    assert after["baseline_classification_counts"]["relevant_verification"]==0
-    assert after["baseline_classification_counts"]["relevance_unknown"]==3
-    assert after["entries"]==[]
+    assert after["baseline_classification_counts"]==before["baseline_classification_counts"]
+    assert [x["vacancy_id"] for x in after["entries"]]==[x["vacancy_id"] for x in before["entries"]]
 
 
 def test_report_shows_preparing_application_followups_and_redacts_private_data(tmp_path):
@@ -174,7 +173,50 @@ def test_lookback_window_includes_exact_local_boundary_and_counts_older_backlog(
         connection.execute("UPDATE vacancies SET last_seen_at=? WHERE id=?",("2026-12-15T17:29:59+00:00",result["outcomes"][1]["vacancy_id"]))
     report=review.build_report(path,window_days=7,limit=10,as_of=datetime(2026,12,22,17,30,tzinfo=timezone.utc),timezone_name="Asia/Makassar")
     assert len(report["entries"])==1
-    assert report["filtered_records"]["outside_window"]==1
+    assert report["filtered_records"]["outside_window"]==0
+    assert report["backlog_summary"]["total_eligible"]==1
+    assert len({x["vacancy_id"] for x in report["entries"]}&{x["vacancy_id"] for x in report["backlog_entries"]})==0
+
+
+def test_backlog_summary_filters_states_and_uses_independent_detail_limit(tmp_path):
+    path=tmp_path/"backlog.sqlite3";db.initialize(path)
+    specs=[("Recommended",True), ("Stretch opportunity",True), ("Requires verification",True),
+      ("Recommended",True), ("Stretch opportunity",True), ("Stretch opportunity",True),
+      ("Recommended",True), ("Requires verification",True), ("Requires verification",None),
+      ("Recommended",True)]
+    jobs=[]
+    for i,(category,relevant) in enumerate(specs):
+        item={"title":f"Backlog role {i}","company":"Synthetic","location":"Indonesia","description":f"Synthetic evidence {i} with a long enough stable description for source matching across separate records.",
+          "source":["himalayas"],"source_ids":["himalayas"],"vacancy_id":f"backlog-{i}","vacancy_status":"individual vacancy","recommendation_category":category}
+        if relevant is not None:item["relevant_vacancy"]=relevant
+        jobs.append(item)
+    out=tmp_path/"prior";out.mkdir();result=_persist(path,jobs,str(out))
+    ids=[x["vacancy_id"] for x in result["outcomes"]]
+    for index,status in ((1,"shortlisted"),(2,"interested"),(3,"skipped"),(4,"archived"),(7,"interested")):
+        db.add_review_event(path,ids[index],review_status=status)
+    db.create_application(path,ids[5],status="preparing",follow_up_date="2026-12-23")
+    db.create_application(path,ids[6],status="rejected",follow_up_date="2026-12-23")
+    db.create_application(path,ids[7],status="accepted",follow_up_date="2026-12-23")
+    with db.connect(path,create=False) as connection:
+        for i,vacancy_id in enumerate(ids):
+            seen="2026-12-22T00:00:00+00:00" if i==9 else "2026-11-01T00:00:00+00:00"
+            first=f"2026-10-{1+i:02d}T00:00:00+00:00"
+            connection.execute("UPDATE vacancies SET first_seen_at=?,last_seen_at=? WHERE id=?",(first,seen,vacancy_id))
+    as_of=datetime(2026,12,22,17,30,tzinfo=timezone.utc)
+    summary=review.build_report(path,window_days=7,limit=1,as_of=as_of)
+    assert summary["backlog_summary"]["total_eligible"]==4
+    assert summary["backlog_summary"]["unreviewed"]==1
+    assert summary["backlog_summary"]["by_classification"]=={"Recommended":1,"Stretch opportunity":1,"Relevant verification":2}
+    assert summary["backlog_summary"]["displayed"]==0 and summary["backlog_summary"]["omitted"]==4
+    assert summary["follow_up_counts"]["today"]==1
+    detailed=review.build_report(path,window_days=7,limit=1,include_backlog=True,backlog_limit=2,as_of=as_of)
+    assert detailed["shown_records"]==1 and len(detailed["backlog_entries"])==2
+    assert [x["category"] for x in detailed["backlog_entries"]]==["Recommended","Stretch opportunity"]
+    assert detailed["backlog_summary"]["displayed"]==2 and detailed["backlog_summary"]["omitted"]==2
+    assert detailed["backlog_summary"]["oldest_first_seen_at"]=="2026-10-01T00:00:00+00:00"
+    assert detailed["backlog_summary"]["newest_first_seen_at"]=="2026-10-08T00:00:00+00:00"
+    assert len({x["vacancy_id"] for x in detailed["entries"]}&{x["vacancy_id"] for x in detailed["backlog_entries"]})==0
+    assert all("availability needs verification" in x["availability_note"] for x in detailed["backlog_entries"])
 
 
 def test_daily_review_cli_is_read_only_and_writes_both_formats(tmp_path):

@@ -1170,9 +1170,13 @@ def main(argv=None):
     parser.add_argument("--db-init",action="store_true",help="Initialize or validate the local SQLite schema without discovery")
     parser.add_argument("--db-status",action="store_true",help="Show local SQLite database statistics without discovery")
     parser.add_argument("--history",action="store_true",help="Show recent persisted discovery runs")
+    parser.add_argument("--backfill-classification",action="store_true",help="Backfill missing observation snapshots from verified local run artifacts")
+    parser.add_argument("--evidence-db-path",type=Path,help="Original database path recorded in historical discovery reports for backfill verification")
     parser.add_argument("--daily-review",action="store_true",help="Generate a read-only local daily review report from SQLite")
     parser.add_argument("--review-window-days",type=int,default=7,help="Daily review lookback window (1..365 days)")
     parser.add_argument("--review-limit",type=int,default=30,help="Maximum actionable entries in daily review (1..1000)")
+    parser.add_argument("--include-backlog",action="store_true",help="Include older actionable vacancies in the separate daily-review backlog")
+    parser.add_argument("--backlog-limit",type=int,default=15,help="Independent maximum detail entries for an included backlog (1..1000)")
     parser.add_argument("--include-reviewed",action="store_true",help="Include skipped or archived vacancies in daily review")
     parser.add_argument("--history-limit",type=int,default=10,help="Maximum discovery history rows to display (1..1000)")
     parser.add_argument("--db-path",type=Path,help="SQLite database path (default: <repository>/data/job-radar.sqlite3)")
@@ -1231,6 +1235,22 @@ def main(argv=None):
         local_note_action=bool(args.note and not args.add_vacancy and not args.review and not args.update_application)
         local_actions=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,local_note_action,args.apply is not None,args.applications,args.application is not None,args.update_application is not None,args.application_note is not None,args.follow_ups,args.daily_review)
         local_requested=any(local_actions)
+        if not args.daily_review and (args.include_backlog or args.backlog_limit!=15):
+            raise ValueError("--include-backlog and --backlog-limit require --daily-review")
+        if args.evidence_db_path and not args.backfill_classification:
+            raise ValueError("--evidence-db-path requires --backfill-classification")
+        if args.backfill_classification:
+            if args.db_path is None: raise ValueError("Classification backfill requires an explicit isolated --db-path")
+            if args.live or args.replay or args.gmail_fixtures or args.ats_fixtures or args.gmail or args.gmail_only or args.ats or args.ats_only or args.plan or args.plan_ats or args.plan_gmail or args.list_companies or args.persist or args.daily_review or local_requested or db_command or args.source or args.output_dir:
+                raise ValueError("--backfill-classification is local-only and cannot be combined with discovery, report, tracking, or database commands")
+            import job_radar_db as db
+            try:
+                result=db.backfill_classification(args.db_path,evidence_db_path=args.evidence_db_path or args.db_path,dry_run=args.dry_run)
+                print("Classification backfill " + ("dry-run" if args.dry_run else "complete") + ": " + json.dumps({key:value for key,value in result.items() if key!="database_path"},sort_keys=True))
+                return 0
+            except db.DatabaseError as exc:
+                print(f"Classification backfill error: {exc}")
+                return 1
         if args.live and args.offline: raise ValueError("--live and --offline cannot be combined")
         if not args.history and args.history_limit!=10: raise ValueError("--history-limit can only be used with --history")
         if args.live and args.replay: raise ValueError("--live and --replay cannot be combined")
@@ -1253,13 +1273,14 @@ def main(argv=None):
             try:
                 path=args.db_path or db.DEFAULT_DB_PATH
                 timezone_name=load_profile(args.profile).get("candidate_timezone","Asia/Makassar")
-                summary=review.build_report(path,window_days=args.review_window_days,limit=args.review_limit,include_reviewed=args.include_reviewed,timezone_name=timezone_name)
+                summary=review.build_report(path,window_days=args.review_window_days,limit=args.review_limit,include_reviewed=args.include_reviewed,
+                  include_backlog=args.include_backlog,backlog_limit=args.backlog_limit,timezone_name=timezone_name)
                 out=_resolve_output_dir(args.output_dir, kind="daily-review", explicit=args.output_dir is not None)
                 out.mkdir(parents=True,exist_ok=True)
                 (out/"review.json").write_text(json.dumps(summary,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
                 (out/"review.md").write_text(review.render_markdown(summary),encoding="utf-8")
                 print(f"Daily review written: {out/'review.md'} and {out/'review.json'}")
-                print(f"Baseline: {summary['baseline_classification_counts']}; actionable {summary['eligible_actionable_records']}, shown {summary['shown_records']}, omitted {summary['omitted_actionable_records']}")
+                print(f"Baseline: {summary['baseline_classification_counts']}; actionable {summary['eligible_actionable_records']}, shown {summary['shown_records']}, omitted {summary['omitted_actionable_records']}; backlog {summary['backlog_summary']['total_eligible']} eligible")
                 return 0
             except (db.DatabaseError,ValueError,OSError) as exc:
                 print(f"Daily review error: {exc}")
