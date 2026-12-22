@@ -155,11 +155,14 @@ def _is_supported_employer(value):
 
 def _search_hint(item):
     record=item.get("record",{})
-    bits=[record.get("title"),record.get("company"),record.get("location")]
+    location=record.get("location")
+    if location and (str(location).count(",")>=12 or str(location).startswith("Multi-country location list;")):
+        location="Multi-country locations"+(" (Indonesia named)" if re.search(r"(?i)\bIndonesia\b",str(location)) else "")
+    bits=[record.get("title"),record.get("company"),location]
     terms=[_safe_export_text(x) for x in bits if x and str(x).strip()]
     source=record.get("source",[])
     source_text=", ".join(str(x) for x in source) if isinstance(source,list) else str(source or "")
-    if source_text: terms.append(source_text)
+    if source_text: terms.append(_safe_export_text(source_text))
     return "Search: "+" · ".join(terms) if terms else "Search by vacancy ID and title"
 
 
@@ -232,7 +235,7 @@ def build_report(path, *, window_days=7, limit=10, as_of=None, include_reviewed=
     omitted_entries=[]
     for label,item in selected[limit:]:
         compact=_entry(item,label)
-        omitted_entries.append({key:compact[key] for key in ("vacancy_id","category","title","employer","location","url","manual_search_hint")})
+        omitted_entries.append({key:compact[key] for key in ("vacancy_id","category","title","employer","location","source","url","manual_search_hint")})
     preparing=[]
     for app in snapshot["preparing"]:
         preparing.append({"application_id":app["application_id"],"vacancy_id":app["vacancy_id"],"status":app["status"],
@@ -316,7 +319,8 @@ def render_markdown(summary):
     if summary["omitted_entries"]:
         lines.extend(["## Omitted actionable entries", "", "| ID | Category | Vacancy | Employer | Location | Link or search hint |", "|---:|---|---|---|---|---|"])
         for item in summary["omitted_entries"]:
-            lines.append(f"| #{item['vacancy_id']} | {_md(item['category'])} | {_md(item['title'])} | {_md(item['employer'])} | {_md(item['location'])} | {_md(item['url'] or item['manual_search_hint'])} |")
+            link_or_hint=f"<{item['url']}>" if item["url"] else _md(item["manual_search_hint"])
+            lines.append(f"| #{item['vacancy_id']} | {_md(item['category'])} | {_md(item['title'])} | {_md(item['employer'])} | {_md(item['location'])} | {link_or_hint} |")
         lines.append("")
     backlog=summary["backlog_summary"]
     lines.extend(["## Older vacancy backlog", "",f"Eligible older vacancies: {backlog['total_eligible']} (unreviewed: {backlog['unreviewed']}).",
@@ -383,9 +387,25 @@ def _safe_export_text(value):
 
 def _safe_salary(value):
     text=str(value or "")
+    # Shield only explicit currency amounts and their attached range/payment
+    # period before applying the ordinary contact-number redactor. This keeps
+    # salary values intact while phone numbers elsewhere in the field remain
+    # redacted. Bare numeric strings are deliberately not treated as salary.
+    amount=r"(?:\d{1,3}(?:[,.\s]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    currency=r"(?:IDR|USD|EUR|GBP|AUD|CAD|SGD|MYR|JPY|CNY|INR|Rp\.?|US\s*\$|A\$|C\$|S\$|\$|€|£|¥)"
+    period=r"(?:\s*(?:/|per\s+)(?:month|mo\.?|year|yr\.?|week|hour|hr\.?|day)|\s*(?:monthly|annually|yearly|per\s+month|per\s+year))?"
+    salary_re=re.compile(rf"(?ix)(?<!\w)(?:{currency}\s*{amount}(?:\s*(?:-|–|—|to)\s*(?:{currency}\s*)?{amount})?|{amount}(?:\s*(?:-|–|—|to)\s*{amount})?\s*{currency}){period}(?!\w)")
+    protected=[]
+    def shield(match):
+        protected.append(match.group(0))
+        return f"\x00SALARY{len(protected)-1}\x00"
+    text=salary_re.sub(shield,text)
     text=re.sub(r"(?i)https?://[^\s<>\"']+","[link omitted]",text)
     text=re.sub(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b","[contact redacted]",text)
+    text=re.sub(r"(?<!\w)(?:\+?\d[\d().\-\s]{7,}\d)(?!\w)","[contact redacted]",text)
     text=re.sub(r"(?i)(?:/home/|/Users/|/private/|/tmp/|[A-Z]:\\)[^\s,;]+","[path redacted]",text)
+    for index,value in enumerate(protected):
+        text=text.replace(f"\x00SALARY{index}\x00",value)
     return text
 
 
@@ -425,7 +445,7 @@ def _sanitize_summary(summary):
     for item in summary["omitted_entries"]:
         for key in ("title","employer","location"): item[key]=_safe_export_text(item[key])
         item["url"]=_safe_export_url(item["url"])
-        item["manual_search_hint"]=_search_hint({"record":{"title":item["title"],"company":item["employer"],"location":item["location"]}}) if not item["url"] else None
+        item["manual_search_hint"]=_search_hint({"record":{"title":item["title"],"company":item["employer"],"location":item["location"],"source":item.get("source",[])}}) if not item["url"] else None
     for item in summary["recent_overview"]:
         detailed=next((entry for entry in summary["entries"] if entry["vacancy_id"]==item["vacancy_id"]),None)
         for key in ("title","employer"): item[key]=_safe_export_text(item[key])

@@ -75,6 +75,49 @@ def test_url_export_keeps_valid_public_ids_and_uuids_but_removes_tracking_and_re
     assert review._safe_export_text("Call +62 812 3456 7890") == "Call [contact redacted]"
 
 
+def test_salary_export_preserves_currency_ranges_and_periods_but_redacts_contacts():
+    assert review._safe_salary("IDR 15.000.000 - 25.000.000 per month") == "IDR 15.000.000 - 25.000.000 per month"
+    assert review._safe_salary("USD 80,000-120,000 per year") == "USD 80,000-120,000 per year"
+    assert review._safe_salary("80,000–120,000 USD / year") == "80,000–120,000 USD / year"
+    assert review._safe_salary("$80,000 – $120,000 annually") == "$80,000 – $120,000 annually"
+    assert review._safe_salary("IDR 15.000.000 monthly; contact +62 812 3456 7890") == "IDR 15.000.000 monthly; contact [contact redacted]"
+    assert review._safe_salary("Salary USD 80,000,000; recruiter +1 (415) 555-0198") == "Salary USD 80,000,000; recruiter [contact redacted]"
+    assert review._safe_salary("Call +62 812 3456 7890 about compensation") == "Call [contact redacted] about compensation"
+
+
+def test_omitted_and_backlog_exports_preserve_safe_urls_and_hints_omit_eligibility(tmp_path):
+    path=tmp_path/"omitted-links.sqlite3";db.initialize(path)
+    out=tmp_path/"prior";out.mkdir()
+    rows=[
+      {"title":"DoiT Platform Engineer","company":"DoiT","location":"Jakarta, Indonesia","description":"Synthetic evidence.",
+       "source":["greenhouse"],"source_ids":["greenhouse"],"vacancy_id":"doit-118","vacancy_status":"individual vacancy",
+       "original_job_url":"https://boards.greenhouse.io/doit/jobs/12345678","recommendation_category":"Stretch opportunity","relevant_vacancy":True},
+      {"title":"Unavailable Backend Role","company":"Example Co","location":"Singapore","source":["himalayas"],"source_ids":["himalayas"],
+       "vacancy_id":"no-link","vacancy_status":"individual vacancy","original_job_url":"https://jobs.example/track/personal-token",
+       "recommendation_category":"Stretch opportunity","relevant_vacancy":True,"relevance_score":99},
+      {"title":"Opaque Remote Role","company":"Example Co","location":"Remote","source":["himalayas"],"source_ids":["himalayas"],
+       "vacancy_id":"opaque-link","vacancy_status":"individual vacancy","original_job_url":"https://jobs.example/redirect/session-token",
+       "recommendation_category":"Stretch opportunity","relevant_vacancy":True,"relevance_score":80},
+    ]
+    _persist(path,rows,str(out))
+    report=review.build_report(path,window_days=30,limit=1,as_of=datetime.now(timezone.utc))
+    omitted={x["title"]:x for x in report["omitted_entries"]}
+    assert omitted["DoiT Platform Engineer"]["url"]=="https://boards.greenhouse.io/doit/jobs/12345678"
+    assert omitted["Opaque Remote Role"]["url"] is None
+    assert omitted["Opaque Remote Role"]["manual_search_hint"]=="Search: Opaque Remote Role · Example Co · Remote · himalayas"
+    unavailable=report["entries"][0]
+    assert unavailable["title"]=="Unavailable Backend Role" and unavailable["url"] is None
+    assert unavailable["manual_search_hint"]=="Search: Unavailable Backend Role · Example Co · Singapore · himalayas"
+    markdown=review.render_markdown(report)
+    assert "<https://boards.greenhouse.io/doit/jobs/12345678>" in markdown
+    assert "Search: Opaque Remote Role · Example Co · Remote · himalayas" in markdown
+    assert "Search: Unavailable Backend Role · Example Co · Singapore · himalayas" in markdown
+    assert "explicitly eligible from Indonesia" not in review._search_hint({"record":{"title":"Old role","company":"Example Co","location":"Jakarta","source":["himalayas"]}})
+    hint=review._search_hint({"record":{"title":"Old role","company":"Example Co","location":"Multi-country location list; Indonesia is named; eligibility: conflicting evidence"}})
+    assert hint=="Search: Old role · Example Co · Multi-country locations (Indonesia named)"
+    assert review._safe_export_url("https://boards.greenhouse.io/doit/jobs/12345678") == "https://boards.greenhouse.io/doit/jobs/12345678"
+
+
 def test_report_exports_url_counts_search_hints_qualification_evidence_and_no_partial_urls(tmp_path):
     path=tmp_path/"qualifications.sqlite3";db.initialize(path)
     out=tmp_path/"saved";out.mkdir()
