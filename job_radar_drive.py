@@ -326,8 +326,16 @@ def _permissions(budget, item, trusted_accounts, permitted_roles, expected_owner
                 for detail in details:
                     if not isinstance(detail, dict) or ("inherited" in detail and type(detail["inherited"]) is not bool):
                         raise DriveUploadError("Drive inherited-permission metadata was incomplete")
-                    if detail.get("inherited") is True and (not isinstance(detail.get("inheritedFrom"), str) or not detail["inheritedFrom"]):
-                        raise DriveUploadError("Drive inherited permission source is missing or unverifiable")
+                    # Drive documents inheritedFrom as populated only for shared-drive
+                    # items. Those are rejected by _metadata; My Drive can therefore
+                    # report inherited=true without this shared-drive-only field.
+                    if "inheritedFrom" in detail:
+                        source = detail["inheritedFrom"]
+                        if not isinstance(source, str) or not source:
+                            raise DriveUploadError("Drive inherited-permission metadata was malformed")
+                        if detail.get("inherited") is not True:
+                            raise DriveUploadError("Drive inheritance metadata is contradictory")
+                        raise DriveUploadError("Shared-drive inheritance source conflicts with a My Drive item")
                     if detail.get("role") is not None and detail["role"] != role:
                         raise DriveUploadError("Drive inherited permission role conflicts with the effective role")
             permissions.append({"email": email, "role": role})

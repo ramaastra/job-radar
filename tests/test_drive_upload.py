@@ -246,7 +246,9 @@ def _trusted_fake(*, inherited=False):
     delegate = {"id": "delegate", "type": "user", "emailAddress": "delegate@example.invalid", "role": "writer"}
     fake.permissions[ROOT_ID] = [owner, delegate]
     if inherited:
-        delegate = {**delegate, "permissionDetails": [{"inherited": True, "inheritedFrom": ROOT_ID, "permissionType": "member", "role": "writer"}]}
+        # Google documents inheritedFrom as shared-drive-only. Ordinary My Drive
+        # inheritance can be indicated without that field.
+        delegate = {**delegate, "permissionDetails": [{"inherited": True, "permissionType": "file", "role": "writer"}]}
     fake.permission_rows = [owner, delegate]
     return fake
 
@@ -270,6 +272,49 @@ def test_explicitly_trusted_owner_and_editor_allow_shared_mydrive_and_inherited_
     assert receipt["complete_pair_available"]
     assert receipt["explicit_gws_invocations"] == 20
     assert any(call[0] == ("drive", "permissions", "list") and "emailAddress" in call[1]["fields"] for call in fake.calls)
+    permission_checked_ids = {call[1]["fileId"] for call in fake.calls if call[0] == ("drive", "permissions", "list")}
+    assert set(fake.items).issubset(permission_checked_ids)
+
+
+def test_owner_only_mydrive_without_inheritance_metadata_remains_valid(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = FakeDrive()
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts")
+    assert receipt["status"] == "complete" and receipt["complete_pair_available"]
+
+
+@pytest.mark.parametrize("bad_permission,expected", [
+    ({"id": "outside", "type": "user", "emailAddress": "unknown@example.invalid", "role": "writer",
+      "permissionDetails": [{"inherited": True, "permissionType": "file", "role": "writer"}]}, "outside the trusted allowlist"),
+    ({"id": "delegate", "type": "user", "emailAddress": "delegate@example.invalid", "role": "reader",
+      "permissionDetails": [{"inherited": True, "permissionType": "file", "role": "reader"}]}, "unapproved role"),
+])
+def test_inherited_mydrive_without_source_still_rejects_unauthorized_effective_permission(tmp_path, bad_permission, expected):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake()
+    fake.permission_rows = [fake.permission_rows[0], bad_permission]
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "failed" and expected in receipt["error_summary"]
+    assert not receipt["complete_pair_available"]
+
+
+@pytest.mark.parametrize("detail", [
+    "not-an-object",
+    {"inherited": "true", "role": "writer"},
+    {"inherited": True, "inheritedFrom": "", "role": "writer"},
+    {"inherited": False, "inheritedFrom": "some-parent", "role": "writer"},
+    {"inherited": True, "inheritedFrom": "some-shared-drive-parent", "role": "writer"},
+    {"inherited": True, "permissionType": "file", "role": "reader"},
+])
+def test_malformed_or_contradictory_inheritance_metadata_remains_rejected(tmp_path, detail):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake()
+    delegate = {**fake.permission_rows[1], "permissionDetails": [detail]}
+    fake.permission_rows = [fake.permission_rows[0], delegate]
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "failed" and not receipt["complete_pair_available"]
 
 
 @pytest.mark.parametrize("permissions,trusted,roles,expected", [
