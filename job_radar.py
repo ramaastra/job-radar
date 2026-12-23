@@ -728,8 +728,11 @@ def process(raw, discovered, sources=None, profile=None):
     return jobs, totals
 
 
-def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_requests=8, source=None, day=None):
+def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_requests=8, source=None, day=None,
+            max_himalayas_requests=3):
     sources=sources or load_sources(); profile=profile or load_profile()
+    if type(max_himalayas_requests) is not int or not 0 <= max_himalayas_requests <= 3:
+        raise ValueError("max_himalayas_requests must be between 0 and 3")
     raw={"brave":[],"himalayas":[]}; errors=[]; requests={"brave":0,"himalayas":0}
     if dry_run: return raw, errors, requests
     plan=plan_search(sources,profile,max_brave_requests,source,day)
@@ -744,8 +747,8 @@ def collect(client, key, dry_run=False, sources=None, profile=None, max_brave_re
         except httpx.HTTPStatusError as exc: errors.append(_http_error("Brave",p["query"],params,exc,key))
         except (httpx.RequestError,ValueError) as exc: errors.append(f"brave query {p['query']!r}: {type(exc).__name__}")
     himalayas=[s for s in sources if s["enabled"] and s["discovery_method"]=="himalayas_api"]
-    if not source or source in {s["id"] for s in himalayas}:
-        for role in ("Software Engineer", "Backend Developer", "Full Stack Developer"):
+    if (not source or source in {s["id"] for s in himalayas}) and max_himalayas_requests:
+        for role in ("Software Engineer", "Backend Developer", "Full Stack Developer")[:max_himalayas_requests]:
             requests["himalayas"]+=1
             # Keep the proven POC v1 request shape. Seniority/employment preferences are applied locally.
             params={"q":role,"country":"ID","sort":"recent","page":1}
@@ -1175,6 +1178,13 @@ def main(argv=None):
     parser.add_argument("--daily-review",action="store_true",help="Generate a read-only local daily review report from SQLite")
     parser.add_argument("--plan-drive-upload",action="store_true",help="Validate and plan a Drive upload without GWS or network access")
     parser.add_argument("--upload-review",action="store_true",help="Upload one validated daily review pair to Drive; requires --live")
+    parser.add_argument("--plan-daily",action="store_true",help="Plan the bounded daily pipeline entirely offline")
+    parser.add_argument("--daily",action="store_true",help="Run discovery, persistence, daily review, and optional Drive upload; requires --live")
+    parser.add_argument("--skip-upload",action="store_true",help="Skip Drive upload for --daily")
+    parser.add_argument("--resume-daily",metavar="RUN_ID",help="Resume a safely recoverable pipeline run; requires --live")
+    parser.add_argument("--pipeline-status",nargs="?",const="latest",metavar="RUN_ID",help="Inspect a pipeline manifest without network access")
+    parser.add_argument("--daily-config",type=Path,help="Daily pipeline TOML configuration")
+    parser.add_argument("--pipeline-state-dir",type=Path,help="Local directory for private pipeline manifests")
     parser.add_argument("--report-dir",type=Path,help="Existing daily review directory containing review.md and review.json")
     parser.add_argument("--max-drive-requests",type=int,help="Maximum explicit GWS invocations for one Drive upload (1..20)")
     parser.add_argument("--drive-root-folder-id",help="Configured private My Drive Job Radar root folder ID")
@@ -1223,6 +1233,66 @@ def main(argv=None):
     parser.add_argument("--include-terminal",action="store_true",help="Include terminal applications in follow-up lists")
     parser.add_argument("--limit",type=int,default=50,help="Bounded local list output (1..1000)")
     args=parser.parse_args(argv)
+    pipeline_requested=bool(args.plan_daily or args.daily or args.resume_daily is not None or args.pipeline_status is not None)
+    if pipeline_requested:
+        modes=sum(bool(x) for x in (args.plan_daily,args.daily,args.resume_daily is not None,args.pipeline_status is not None))
+        if modes!=1:
+            parser.error("Choose exactly one of --plan-daily, --daily, --resume-daily RUN_ID, or --pipeline-status [RUN_ID]")
+        mode="plan" if args.plan_daily else "daily" if args.daily else "resume" if args.resume_daily is not None else "status"
+        if mode in {"daily","resume"} and not args.live:
+            parser.error("--daily and --resume-daily require explicit --live authorization")
+        if mode in {"plan","status"} and args.live:
+            parser.error("Planning and pipeline status are offline and cannot use --live")
+        if args.offline or args.dry_run or args.plan or args.replay or args.ats or args.ats_only or args.gmail or args.gmail_only or args.persist:
+            parser.error("Daily pipeline commands cannot be combined with standalone discovery, replay, or persistence flags")
+        if args.plan_ats or args.plan_gmail or args.list_companies or args.backfill_classification or args.db_init or args.db_status or args.history:
+            parser.error("Daily pipeline commands cannot be combined with standalone plans, listings, or database commands")
+        local_selectors=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,
+                         bool(args.note),args.apply is not None,args.applications,args.application is not None,args.update_application is not None,
+                         args.application_note is not None,args.application_status is not None,args.reapply,args.channel is not None,
+                         args.application_url is not None,args.submitted_at is not None,args.cv_reference is not None,
+                         args.cover_letter_reference is not None,args.follow_up_date is not None,args.reopen,args.correct_status,
+                         args.follow_ups,args.daily_review,args.plan_drive_upload,args.upload_review,
+                         args.report_dir is not None,args.review_status is not None,args.classification is not None,args.search is not None,
+                         args.vacancy_source is not None,args.application_filter is not None,args.active,args.due,args.include_terminal,
+                         args.include_backlog,args.include_reviewed,args.limit!=50,args.review_window_days!=7,args.review_limit!=30,
+                         args.backlog_limit!=15)
+        if any(local_selectors):
+            parser.error("Daily pipeline commands cannot be combined with vacancy tracking or standalone report/upload commands")
+        if args.gmail_fixtures or args.ats_fixtures or args.company or args.ats_provider or args.source or args.evidence_db_path:
+            parser.error("Daily pipeline uses configured source selection; standalone provider and fixture selectors are incompatible")
+        if args.max_brave_requests!=8 or args.max_ats_requests!=10 or args.max_gmail_messages is not None or args.max_gmail_requests is not None or args.gmail_lookback_days is not None or args.gmail_label is not None or args.max_drive_requests is not None:
+            parser.error("Daily pipeline budgets come from config/daily.toml and existing source limits")
+        if args.config!=DEFAULT_SOURCE_CONFIG or args.profile!=DEFAULT_PROFILE:
+            parser.error("Daily pipeline uses the existing source and candidate configuration")
+        if mode=="resume" and (args.output_dir is not None or args.skip_upload):
+            parser.error("Resume uses the saved report path and original upload policy")
+        if mode=="status" and (args.db_path is not None or args.output_dir is not None or args.skip_upload or args.drive_root_folder_id or args.gws_executable or args.daily_config):
+            parser.error("--pipeline-status accepts only an optional RUN_ID and --pipeline-state-dir")
+        try:
+            import job_radar_pipeline as pipeline
+            if mode=="plan":
+                plan=pipeline.plan_daily(db_path=args.db_path,output_dir=args.output_dir,state_dir=args.pipeline_state_dir,
+                    config_path=args.daily_config or pipeline.DEFAULT_CONFIG,skip_upload=args.skip_upload,
+                    gws_executable=args.gws_executable,drive_root_folder_id=args.drive_root_folder_id)
+                print("Daily pipeline plan (offline): "+json.dumps(plan,sort_keys=True))
+                return 0
+            if mode=="status":
+                pipeline.print_summary(pipeline.pipeline_status(args.pipeline_status,state_dir=args.pipeline_state_dir))
+                return 0
+            if mode=="daily":
+                code,manifest=pipeline.run_daily(db_path=args.db_path,output_dir=args.output_dir,state_dir=args.pipeline_state_dir,
+                    config_path=args.daily_config or pipeline.DEFAULT_CONFIG,skip_upload=args.skip_upload,
+                    gws_executable=args.gws_executable,drive_root_folder_id=args.drive_root_folder_id)
+            else:
+                code,manifest=pipeline.resume_daily(args.resume_daily,db_path=args.db_path,state_dir=args.pipeline_state_dir,
+                    config_path=args.daily_config or pipeline.DEFAULT_CONFIG,gws_executable=args.gws_executable,
+                    drive_root_folder_id=args.drive_root_folder_id)
+            pipeline.print_summary(manifest)
+            return code
+        except pipeline.PipelineError as exc:
+            print(f"Daily pipeline preflight/recovery error: {exc}")
+            return pipeline.EXIT_INVALID if mode in {"plan","resume","daily"} else pipeline.EXIT_FAILED
     from job_radar_gmail import load_gmail_config
     try:
         gmail_defaults=load_gmail_config()

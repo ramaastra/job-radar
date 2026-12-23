@@ -19,3 +19,4 @@ data/*.backup-*
 *.egg-info/
 config/candidate.local.toml
 config/drive.local.toml
+config/daily.local.toml

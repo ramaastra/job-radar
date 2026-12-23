@@ -1,0 +1,9 @@
+# Bounded daily pipeline defaults. Brave and LLM APIs are intentionally absent.
+[daily]
+sources = ["gmail", "himalayas", "ats"]
+max_gmail_messages = 30
+max_gmail_requests = 40
+max_himalayas_requests = 3
+max_ats_requests = 10
+drive_enabled = true
+max_drive_requests = 20

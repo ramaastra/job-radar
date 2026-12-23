@@ -330,6 +330,39 @@ The destination is resolved under the configured root as `Daily Reports/YYYY/MM/
 
 Drive permission validation checks the top-level permission role as the effective role, then independently checks every supplied `permissionDetails[].role` against the configured permitted roles. Each detail must include a Boolean `inherited` value, a nonempty `permissionType` string, and a permitted role. A trusted account may have multiple detail roles, including an inherited role and a direct role; a role difference alone is not treated as contradictory, and Job Radar applies no role-precedence rule. Detail roles do not establish ownership: ownership is verified from the file's authenticated owner metadata and the matching top-level owner permission. The GWS application allowlist permits only `drive files get`, `drive files list`, `drive files create`, and read-only `drive permissions list`. File creation uses GWS `--json` metadata and `--upload`; commands use argument arrays and bounded subprocess timeouts.
 
+### MVP v4.0 daily pipeline orchestration
+
+The daily pipeline composes the existing collectors, persistence, local review renderer, and Drive uploader. Scheduling is not included. Live collection and upload require explicit authorization; planning and status inspection are offline:
+
+```sh
+job-radar --plan-daily
+job-radar --daily --live
+job-radar --daily --live --skip-upload
+job-radar --resume-daily 12345678-1234-1234-1234-123456789abc --live
+job-radar --pipeline-status
+job-radar --pipeline-status 12345678-1234-1234-1234-123456789abc
+```
+
+Default source selection is Gmail, Himalayas, and enabled Greenhouse/Lever boards. The upper bounds are 40 explicit Gmail GWS invocations and 30 messages, 3 Himalayas requests, 10 combined ATS requests, and 20 explicit Drive GWS invocations. Brave and LLM APIs are disabled. Effective budgets are the minimum of these daily bounds and existing source/Drive/Gmail limits. Gmail and Drive have separate invocation counters. These are explicit GWS process calls, not exact underlying HTTP requests; GWS may perform token or internal work. No automatic retry is introduced.
+
+`config/daily.toml` contains non-private defaults. Optional local overrides belong in ignored `config/daily.local.toml`, using the same `[daily]` keys. Do not add Brave or raise any hard maximum. The daily run uses configured source rotation, enabled ATS boards, Gmail label/sender restrictions, the trusted Drive policy, and the existing request accounting. `--plan-daily` validates local configuration, executable availability and paths without creating a database or state directory and without network/subprocess calls. A local preflight cannot prove remote authentication, keyring availability, API quota, service availability, or Drive permissions.
+
+Before the first daily run, initialize the intended database explicitly and migrate it explicitly when needed:
+
+```sh
+job-radar --db-init --db-path data/job-radar.sqlite3
+job-radar --plan-daily
+job-radar --daily --live
+```
+
+Daily execution refuses a missing database and never creates or migrates it. Use `--db-path` and `--output-dir` for an isolated test. The output directory must not already contain `review.md` or `review.json`; prior artifacts are never overwritten. Markdown and JSON are built from a single explicit read-only SQLite transaction. State manifests are atomically written with owner-only permissions beneath ignored `output/daily-pipeline-runs/` (override with `--pipeline-state-dir`). They contain stage state, bounded request counts, run IDs, local artifact paths/hashes, and sanitized upload receipts, never credentials or raw messages.
+
+Pipeline runs acquire nonblocking Linux advisory locks for the resolved database and state directory. This prevents overlapping orchestration runs sharing either target and is released by the OS after process termination. Standalone discovery/application commands do not participate in these locks, so avoid running them concurrently against the same database.
+
+Exit codes: `0` complete (including successful zero-vacancy collection), `1` failed, `2` invalid/preflight/recovery request, `3` partial source or upload outcome, and `130` interrupted. Partial source success is persisted and reported with warnings; if every source fails, no fresh review report is published. Persistence failure stops before reporting. Report failure preserves committed discovery and can be resumed. Upload failure preserves local reports and state. `--resume-daily` only resumes after discovery and persistence are durably complete; it never repeats collection or persistence. It verifies the same database, run, configuration fingerprint, report date, and artifact hashes. If request use was uncertain at interruption, the affected budget remains reserved and resume refuses to retry. The daily report is regenerated from the current database using the original reference date; historical database snapshots are not reconstructed. If another discovery run has since become the latest database run, report recovery stops as ambiguous.
+
+`--skip-upload` still performs discovery, persistence, and review generation. The existing desktop session, NVM PATH, and unlocked keyring may be required for Gmail/Drive GWS calls. No authentication is initiated or changed. Standard Tier and zero-additional-cost restrictions remain in force; Drive and Gmail budgets are separate. The pipeline is an orchestration layer only and does not add scheduling, automatic applications, or new sources.
+
 Each upload is capped at 20 explicit GWS invocations (configurable only from 1 to 20); every attempted invocation, file-list page, and permission page counts, and no application retry occurs. A first upload can use the full budget when creating all four folders and both files with permission checks; pagination can exhaust the cap earlier and stops safely. This is not an exact HTTP/token-refresh count because GWS may perform internal work. Existing files are never overwritten or deleted. Identical report pairs are skipped after metadata, ownership, complete permissions, SHA-256 app properties, size, and remote MD5 checks match. Changed same-day pairs use `review-r<full-pair-sha256>.md/json` revision names; partial pairs can resume using the same pair identity. Newly created folders and report files are checked before completion. A private receipt is written under ignored `output/drive-upload-receipts/` with hashes, IDs, file outcomes, invocation count, and sanitized errors.
 
 Drive use is limited to the existing Google Workspace Standard Tier. The user reported confirming in Google Cloud Console that no billing account is linked; Job Radar does not inspect billing configuration. Do not link billing, activate trials, use Scaled Tier, request quota increases, or purchase storage. Quota, storage, authentication, permission, malformed-response, or timeout errors stop without retries. GWS requires the existing desktop/keyring session and NVM PATH. No credentials or OAuth settings are changed.

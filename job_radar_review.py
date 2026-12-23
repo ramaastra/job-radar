@@ -31,6 +31,8 @@ def load_snapshot(path):
     """Read current facts and personal state without creating or modifying the database."""
     connection = _read_only(path)
     try:
+        # Keep all report sections on one SQLite snapshot even if another CLI writer runs concurrently.
+        connection.execute("BEGIN")
         rows = db.current_vacancy_observations(connection)
         records=[]
         for row in rows:
