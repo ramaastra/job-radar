@@ -1185,6 +1185,15 @@ def main(argv=None):
     parser.add_argument("--pipeline-status",nargs="?",const="latest",metavar="RUN_ID",help="Inspect a pipeline manifest without network access")
     parser.add_argument("--daily-config",type=Path,help="Daily pipeline TOML configuration")
     parser.add_argument("--pipeline-state-dir",type=Path,help="Local directory for private pipeline manifests")
+    parser.add_argument("--plan-scheduler",action="store_true",help="Validate and describe local scheduler setup without contacting external services")
+    parser.add_argument("--scheduler-diagnose",action="store_true",help="Check local session, Secret Service, database, and executable readiness only")
+    parser.add_argument("--render-scheduler",action="store_true",help="Render systemd user units to an ignored local directory")
+    parser.add_argument("--validate-scheduler-units",action="store_true",help="Run systemd-analyze verify on rendered units")
+    parser.add_argument("--install-scheduler",action="store_true",help="Install user units only; does not reload, enable, or start them")
+    parser.add_argument("--uninstall-scheduler",action="store_true",help="Remove only unmodified Job Radar managed user units")
+    parser.add_argument("--scheduled",action="store_true",help="Run the guarded scheduled pipeline; requires --live and scheduler config")
+    parser.add_argument("--scheduler-config",type=Path,help="Ignored local scheduler TOML configuration")
+    parser.add_argument("--scheduler-unit-dir",type=Path,help="Unit output, validation, or install directory")
     parser.add_argument("--report-dir",type=Path,help="Existing daily review directory containing review.md and review.json")
     parser.add_argument("--max-drive-requests",type=int,help="Maximum explicit GWS invocations for one Drive upload (1..20)")
     parser.add_argument("--drive-root-folder-id",help="Configured private My Drive Job Radar root folder ID")
@@ -1233,6 +1242,78 @@ def main(argv=None):
     parser.add_argument("--include-terminal",action="store_true",help="Include terminal applications in follow-up lists")
     parser.add_argument("--limit",type=int,default=50,help="Bounded local list output (1..1000)")
     args=parser.parse_args(argv)
+    scheduler_modes=(args.plan_scheduler,args.scheduler_diagnose,args.render_scheduler,args.validate_scheduler_units,
+                     args.install_scheduler,args.uninstall_scheduler,args.scheduled)
+    scheduler_requested=any(scheduler_modes) or args.scheduler_config is not None or args.scheduler_unit_dir is not None
+    if scheduler_requested:
+        if sum(bool(item) for item in scheduler_modes)!=1:
+            parser.error("Choose one scheduler operation: plan, diagnose, render, validate, install, uninstall, or scheduled execution")
+        scheduler_mode=("plan" if args.plan_scheduler else "diagnose" if args.scheduler_diagnose else
+                        "render" if args.render_scheduler else "validate" if args.validate_scheduler_units else
+                        "install" if args.install_scheduler else "uninstall" if args.uninstall_scheduler else "scheduled")
+        if scheduler_mode=="scheduled" and not args.live:
+            parser.error("--scheduled requires explicit --live authorization")
+        if scheduler_mode=="scheduled" and args.offline:
+            parser.error("--scheduled --live cannot be combined with --offline")
+        if scheduler_mode!="scheduled" and args.live:
+            parser.error("Scheduler planning, diagnostics, unit management, and validation cannot use --live")
+        if (args.dry_run or args.plan or args.replay or args.ats or args.ats_only or args.gmail or args.gmail_only or args.persist
+            or args.plan_ats or args.plan_gmail or args.list_companies or args.backfill_classification or args.db_init or args.db_status or args.history
+            or args.daily_review or args.plan_drive_upload or args.upload_review or args.plan_daily or args.daily or args.skip_upload
+            or args.resume_daily is not None or args.pipeline_status is not None or args.output_dir is not None or args.db_path is not None
+            or args.application_status is not None or args.apply is not None or args.applications or args.application is not None
+            or args.vacancies or args.vacancy is not None or args.add_vacancy or args.edit_vacancy is not None or args.review is not None
+            or args.application_note is not None or args.follow_ups or args.follow_up_date is not None or args.note or args.title is not None
+            or args.employer is not None or args.location is not None or args.url is not None or args.description is not None
+            or args.source or args.company or args.ats_provider or args.gmail_fixtures or args.ats_fixtures
+            or args.max_brave_requests!=8 or args.max_ats_requests!=10 or args.max_gmail_messages is not None
+            or args.max_gmail_requests is not None or args.gmail_lookback_days is not None or args.gmail_label is not None
+            or args.max_drive_requests is not None or args.drive_root_folder_id is not None or args.gws_executable is not None
+            or args.config!=DEFAULT_SOURCE_CONFIG or args.profile!=DEFAULT_PROFILE or args.daily_config is not None
+            or args.pipeline_state_dir is not None or args.report_dir is not None or args.review is not None
+            or args.reapply or args.reopen or args.correct_status or args.channel is not None or args.application_url is not None
+            or args.submitted_at is not None or args.cv_reference is not None or args.cover_letter_reference is not None
+            or args.review_status is not None or args.classification is not None or args.search is not None
+            or args.vacancy_source is not None or args.application_filter is not None or args.active or args.due
+            or args.include_terminal or args.include_backlog or args.include_reviewed or args.limit!=50
+            or args.review_window_days!=7 or args.review_limit!=30 or args.backlog_limit!=15 or args.history_limit!=10):
+            parser.error("Scheduler operations cannot be combined with standalone discovery, persistence, or vacancy commands")
+        if scheduler_mode=="validate" and args.scheduler_unit_dir is None:
+            parser.error("--validate-scheduler-units requires --scheduler-unit-dir")
+        if scheduler_mode=="uninstall" and args.scheduler_unit_dir is None:
+            parser.error("--uninstall-scheduler requires --scheduler-unit-dir so removal is explicit")
+        if scheduler_mode not in {"render", "validate", "uninstall"} and args.scheduler_unit_dir is not None:
+            parser.error("--scheduler-unit-dir is only valid with render, validate, or uninstall")
+        if scheduler_mode=="install" and args.scheduler_unit_dir is not None:
+            parser.error("--install-scheduler uses the standard per-user systemd unit directory")
+        try:
+            import job_radar_scheduler as scheduler
+            scheduler_config=args.scheduler_config or scheduler.DEFAULT_CONFIG
+            if scheduler_mode=="plan":
+                print(json.dumps(scheduler.plan_scheduler(scheduler_config),sort_keys=True))
+                return 0
+            if scheduler_mode=="diagnose":
+                print(json.dumps(scheduler.diagnostics(scheduler_config),sort_keys=True))
+                return 0
+            if scheduler_mode=="render":
+                result=scheduler.render_to_directory(scheduler_config,args.scheduler_unit_dir)
+                print(json.dumps(result,sort_keys=True))
+                return 0
+            if scheduler_mode=="validate":
+                result=scheduler.validate_units(args.scheduler_unit_dir)
+                print(json.dumps(result,sort_keys=True))
+                return 0 if result["valid"] else 1
+            if scheduler_mode=="install":
+                print(json.dumps(scheduler.install_units(scheduler.load_config(scheduler_config)),sort_keys=True))
+                return 0
+            if scheduler_mode=="uninstall":
+                print(json.dumps(scheduler.uninstall_units(args.scheduler_unit_dir),sort_keys=True))
+                return 0
+            code,_=scheduler.run_scheduled(scheduler_config)
+            return code
+        except scheduler.SchedulerError as exc:
+            print(f"Scheduler operation error: {exc}")
+            return 2
     pipeline_requested=bool(args.plan_daily or args.daily or args.resume_daily is not None or args.pipeline_status is not None)
     if pipeline_requested:
         modes=sum(bool(x) for x in (args.plan_daily,args.daily,args.resume_daily is not None,args.pipeline_status is not None))

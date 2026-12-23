@@ -18,4 +18,4 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["job_radar", "job_radar_ats", "job_radar_gmail", "job_radar_db", "job_radar_review", "job_radar_drive", "job_radar_pipeline"]
+py-modules = ["job_radar", "job_radar_ats", "job_radar_gmail", "job_radar_db", "job_radar_review", "job_radar_drive", "job_radar_pipeline", "job_radar_scheduler"]

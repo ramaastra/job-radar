@@ -332,7 +332,7 @@ Drive permission validation checks the top-level permission role as the effectiv
 
 ### MVP v4.0 daily pipeline orchestration
 
-The daily pipeline composes the existing collectors, persistence, local review renderer, and Drive uploader. Scheduling is not included. Live collection and upload require explicit authorization; planning and status inspection are offline:
+The daily pipeline composes the existing collectors, persistence, local review renderer, and Drive uploader. MVP v4.1 adds optional local systemd scheduling around this existing pipeline. Live collection and upload require explicit authorization; planning and status inspection are offline:
 
 ```sh
 job-radar --plan-daily
@@ -361,13 +361,70 @@ Pipeline runs acquire nonblocking Linux advisory locks for the resolved database
 
 Exit codes: `0` complete (including successful zero-vacancy collection), `1` failed, `2` invalid/preflight/recovery request, `3` partial source or upload outcome, and `130` interrupted. Partial source success is persisted and reported with warnings; if every source fails, no fresh review report is published. Persistence failure stops before reporting. Report failure preserves committed discovery and can be resumed. Upload failure preserves local reports and state. `--resume-daily` only resumes after discovery and persistence are durably complete; it never repeats collection or persistence. It verifies the same database, run, configuration fingerprint, report date, and artifact hashes. If request use was uncertain at interruption, the affected budget remains reserved and resume refuses to retry. The daily report is regenerated from the current database using the original reference date; historical database snapshots are not reconstructed. If another discovery run has since become the latest database run, report recovery stops as ambiguous.
 
-`--skip-upload` still performs discovery, persistence, and review generation. The existing desktop session, NVM PATH, and unlocked keyring may be required for Gmail/Drive GWS calls. No authentication is initiated or changed. Standard Tier and zero-additional-cost restrictions remain in force; Drive and Gmail budgets are separate. The pipeline is an orchestration layer only and does not add scheduling, automatic applications, or new sources.
+`--skip-upload` still performs discovery, persistence, and review generation. The existing desktop session, NVM PATH, and unlocked keyring may be required for Gmail/Drive GWS calls. No authentication is initiated or changed. Standard Tier and zero-additional-cost restrictions remain in force; Drive and Gmail budgets are separate. The pipeline remains an orchestration layer and adds no automatic applications or new sources.
 
 Each upload is capped at 20 explicit GWS invocations (configurable only from 1 to 20); every attempted invocation, file-list page, and permission page counts, and no application retry occurs. A first upload can use the full budget when creating all four folders and both files with permission checks; pagination can exhaust the cap earlier and stops safely. This is not an exact HTTP/token-refresh count because GWS may perform internal work. Existing files are never overwritten or deleted. Identical report pairs are skipped after metadata, ownership, complete permissions, SHA-256 app properties, size, and remote MD5 checks match. Changed same-day pairs use `review-r<full-pair-sha256>.md/json` revision names; partial pairs can resume using the same pair identity. Newly created folders and report files are checked before completion. A private receipt is written under ignored `output/drive-upload-receipts/` with hashes, IDs, file outcomes, invocation count, and sanitized errors.
 
 Drive use is limited to the existing Google Workspace Standard Tier. The user reported confirming in Google Cloud Console that no billing account is linked; Job Radar does not inspect billing configuration. Do not link billing, activate trials, use Scaled Tier, request quota increases, or purchase storage. Quota, storage, authentication, permission, malformed-response, or timeout errors stop without retries. GWS requires the existing desktop/keyring session and NVM PATH. No credentials or OAuth settings are changed.
 
 The installed GWS 0.22.5 package's local README documents `drive files list --params` and `drive files create --json ... --upload`. The local schema for `files.get` and `permissions.list` was not available without GWS discovery; live support for those read-only commands remains unverified and must be checked before the first authorized upload. An attempted `gws drive --help` during implementation hit a DNS-blocked discovery lookup before an API request completed; no Drive operation was made.
+
+### MVP v4.1 local systemd scheduling
+
+Scheduling is implemented as a user-level systemd oneshot service and persistent timer. It is deliberately not installed or activated by Job Radar. The default timer expression is `*-*-* 08:00:00 Asia/Makassar`; `Persistent=true` permits one missed event to fire when the user manager becomes available, and `WakeSystem=false` does not wake a sleeping laptop. It does not replay every missed date. Activating a persistent timer can cause an immediate run, so inspect the configuration and diagnostics before enabling it.
+
+Copy `config/scheduler.example.toml` to ignored `config/scheduler.local.toml`, replace each placeholder with a verified absolute local path, then restrict it to the user:
+
+```sh
+cp config/scheduler.example.toml config/scheduler.local.toml
+chmod 600 config/scheduler.local.toml
+```
+
+The config selects the checkout, Conda `bin`, NVM `bin`, `job-radar`, GWS, existing database, pipeline output/state and scheduler state directories, local session runtime/bus/Wayland socket, calendar expression and timeout. It points at the existing `config/daily.toml`; the scheduler does not define a second budget set. Keep any intentionally reduced budgets in ignored `config/daily.local.toml`. The effective local configuration verified for this implementation has Gmail 5 messages/7 explicit GWS invocations, Himalayas 3 requests, ATS 2 requests, Drive 20 explicit GWS invocations, and Brave disabled. Job Radar reads those settings without modifying them or raising their limits.
+
+Offline planning does not create the database or state directories and makes no external requests:
+
+```sh
+job-radar --plan-scheduler --scheduler-config config/scheduler.local.toml
+job-radar --scheduler-diagnose --scheduler-config config/scheduler.local.toml
+job-radar --render-scheduler --scheduler-config config/scheduler.local.toml \
+  --scheduler-unit-dir output/scheduler-units
+job-radar --validate-scheduler-units --scheduler-unit-dir output/scheduler-units
+```
+
+The diagnostic checks executable paths, configured runtime/bus/Wayland sockets, the active graphical-session target, existing compatible schema-v3 database and daily plan. It queries the standard `org.freedesktop.secrets` D-Bus service with bounded read-only calls: resolve the `default` alias and read the collection `Locked` property. It does not depend on a specific provider, read secret contents, or unlock a collection. An unlocked collection is only a local readiness signal; GWS credential access/authentication is not proven until a separately authorized bounded live run. Lingering can leave the user manager running after logout, when these session checks should prevent discovery from starting.
+
+Render and validate first, then install to the user unit directory. Installation refuses to overwrite files and does not reload, enable, or start anything:
+
+```sh
+job-radar --install-scheduler --scheduler-config config/scheduler.local.toml
+systemctl --user daemon-reload
+systemctl --user enable --now job-radar-daily.timer
+```
+
+These are separate, deliberate activation commands; do not run them until ready for a persistent timer. To disable it and inspect operation:
+
+```sh
+systemctl --user disable --now job-radar-daily.timer
+systemctl --user status job-radar-daily.timer job-radar-daily.service
+systemctl --user list-timers job-radar-daily.timer
+journalctl --user -u job-radar-daily.service -n 100 --no-pager
+job-radar --pipeline-status
+job-radar --scheduler-diagnose --scheduler-config config/scheduler.local.toml
+```
+
+After stopping/disabling, remove only unchanged Job Radar-managed unit files and reload the manager:
+
+```sh
+job-radar --uninstall-scheduler --scheduler-unit-dir "$HOME/.config/systemd/user"
+systemctl --user daemon-reload
+```
+
+The scheduled service runs `--scheduled --live` with explicit Python/CLI/GWS paths, repository working directory, configured PATH, user bus/runtime environment, 15-minute maximum, SIGINT termination, no restart, no automatic network retry and no automatic resume. Exit 0 is complete, 1 failed, 2 invalid/unsafe setup, 3 partial, 4 intentional preflight/same-day skip (accepted by systemd as a successful skip), and 130 interrupted. Stage details remain in the existing pipeline manifests and journal.
+
+Before possible external work, a private atomic scheduler guard is written for the actual Asia/Makassar date and resolved database. It prevents another scheduled attempt for that date after complete, partial, failed or interrupted execution. A known preflight skip that consumed no external requests can be retried. Ambiguous state or an unresolved same-day pipeline stops conservatively. The guard does not block future dates and offers no force bypass. Manual daily/resume commands retain their existing behavior; the scheduled lock does not coordinate independently invoked standalone commands, which should not run concurrently against the database.
+
+Systemd may defer execution while the laptop sleeps or is off; it does not wake the device. A missed event can run once after the user manager becomes available, but session, network, keyring, remote authentication, quota and service availability can still prevent success. No credentials are changed and no interactive authentication is started. No scheduler installation or activation was performed during implementation validation.
 
 Daily Markdown begins with latest run/source health, application follow-ups, preparing applications, and a compact overview of stable vacancy IDs. Detailed entries distinguish actual posting date from first/last discovery timestamps and include available role evidence. Long geographic lists are summarized for display while the sanitized source location remains in JSON; a country appearing in a broad list does not itself establish eligibility. Omitted entries include compact title/employer/location and a safe link or manual search hint. Gmail display correction only splits a combined employer/location value when the employer token and Indonesian location both match existing offline validation; recruitment badges are not employers, and unsupported employer names remain unknown. These are display/parser corrections only and do not rewrite historical observations or identities.
 

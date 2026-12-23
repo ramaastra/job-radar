@@ -1,0 +1,19 @@
+# Copy to ignored config/scheduler.local.toml and replace every placeholder.
+# This file is a template only; the scheduler will not run with placeholder paths.
+[scheduler]
+repository_directory = "/absolute/path/to/job-radar"
+conda_bin_directory = "/absolute/path/to/conda/env/bin"
+nvm_bin_directory = "/absolute/path/to/nvm/versions/node/current/bin"
+job_radar_executable = "/absolute/path/to/conda/env/bin/job-radar"
+gws_executable = "/absolute/path/to/nvm/versions/node/current/bin/gws"
+database_path = "/absolute/path/to/job-radar/data/job-radar.sqlite3"
+pipeline_output_directory = "/absolute/path/to/job-radar/output/daily"
+pipeline_state_directory = "/absolute/path/to/job-radar/output/daily-pipeline-runs"
+scheduler_state_directory = "/absolute/path/to/job-radar/output/scheduler-state"
+calendar_expression = "*-*-* 08:00:00 Asia/Makassar"
+execution_timeout_seconds = 900
+runtime_directory = "/run/user/<uid>"
+session_bus_address = "unix:path=/run/user/<uid>/bus"
+desktop_session_type = "wayland"
+wayland_display = "wayland-0"
+daily_config_path = "/absolute/path/to/job-radar/config/daily.toml"
