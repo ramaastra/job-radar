@@ -1,0 +1,4 @@
+[drive]
+enabled_by_default = false
+root_folder_id = ""
+max_requests = 20

@@ -301,6 +301,26 @@ The JSON report adds `backlog_summary`, `backlog_entries`, `follow_ups`, and `re
 
 The report now uses URL-aware export validation: public LinkedIn and Himalayas vacancy IDs/slugs, Indeed `jk` identifiers, and supported ATS identifiers are retained after tracking parameters are stripped. URLs with credentials, unsupported structures, or token-like paths are unavailable and receive a manual search hint; phone-number redaction applies to ordinary text, never to a validated URL. New optional classification snapshot properties retain vacancy-derived technology and experience requirements, seniority, and geographic classification when present in the source artifact. Older snapshots without those properties display unknown evidence. Descriptions are excerpted to a bounded length and visibly marked when truncated. No candidate technology matches are exported.
 
+### Explicit Google Drive report upload
+
+Drive uploads are separate, opt-in operations. Report generation never uploads automatically. Planning validates the selected `review.md`/`review.json` pair locally and makes no subprocess or network calls:
+
+```sh
+job-radar --plan-drive-upload --report-dir output/daily-review/2026-12-23
+job-radar --upload-review --report-dir output/daily-review/2026-12-23 --live
+job-radar --upload-review --report-dir output/daily-review/2026-12-23 --live --max-drive-requests 20
+```
+
+The default `config/drive.toml` keeps upload disabled and has no root folder configured. Put the private My Drive `Job Radar` folder ID in ignored `config/drive.local.toml` under `[drive] root_folder_id = "..."`, or pass `--drive-root-folder-id`. Do not commit local folder identifiers. Upload rejects symlinked paths/files, malformed or inconsistent report pairs, unsupported JSON formats, and files over 2 MiB each. It uploads only those two files; it never selects arbitrary files from the directory. Review the reports before upload because pattern-based sanitization cannot guarantee detection of all private content.
+
+The destination is resolved under the configured root as `Daily Reports/YYYY/MM/YYYY-MM-DD`, using the report's `as_of` date converted through its declared local timezone. Folder lookup is scoped to the expected parent. Duplicate folder names, shared drives, public/shared permissions, or unexpected access stop the upload; Job Radar never changes sharing. The GWS application allowlist permits only `drive files get`, `drive files list`, `drive files create`, and read-only `drive permissions list`. File creation uses GWS `--json` metadata and `--upload`; commands use argument arrays and bounded subprocess timeouts.
+
+Each upload is capped at 20 explicit GWS invocations (configurable only from 1 to 20); every attempted invocation counts, pagination is explicit, and no application retry occurs. This is not an exact HTTP/token-refresh count because GWS may perform internal work. Existing files are never overwritten or deleted. Identical report pairs are reused after metadata, SHA-256 app properties, size, and remote MD5 checks match. Changed same-day pairs use `review-r<full-pair-sha256>.md/json` revision names; partial pairs can resume using the same pair identity. A private receipt is written under ignored `output/drive-upload-receipts/` with hashes, IDs, file outcomes, invocation count, and sanitized errors.
+
+Drive use is limited to the existing Google Workspace Standard Tier. The user reported confirming in Google Cloud Console that no billing account is linked; Job Radar does not inspect billing configuration. Do not link billing, activate trials, use Scaled Tier, request quota increases, or purchase storage. Quota, storage, authentication, permission, malformed-response, or timeout errors stop without retries. GWS requires the existing desktop/keyring session and NVM PATH. No credentials or OAuth settings are changed.
+
+The installed GWS 0.22.5 package's local README documents `drive files list --params` and `drive files create --json ... --upload`. The local schema for `files.get` and `permissions.list` was not available without GWS discovery; live support for those read-only commands remains unverified and must be checked before the first authorized upload. An attempted `gws drive --help` during implementation hit a DNS-blocked discovery lookup before an API request completed; no Drive operation was made.
+
 Daily Markdown begins with latest run/source health, application follow-ups, preparing applications, and a compact overview of stable vacancy IDs. Detailed entries distinguish actual posting date from first/last discovery timestamps and include available role evidence. Long geographic lists are summarized for display while the sanitized source location remains in JSON; a country appearing in a broad list does not itself establish eligibility. Omitted entries include compact title/employer/location and a safe link or manual search hint. Gmail display correction only splits a combined employer/location value when the employer token and Indonesian location both match existing offline validation; recruitment badges are not employers, and unsupported employer names remain unknown. These are display/parser corrections only and do not rewrite historical observations or identities.
 
 For first integration checks, use a fresh ignored database and small source limits:

@@ -1173,6 +1173,11 @@ def main(argv=None):
     parser.add_argument("--backfill-classification",action="store_true",help="Backfill missing observation snapshots from verified local run artifacts")
     parser.add_argument("--evidence-db-path",type=Path,help="Original database path recorded in historical discovery reports for backfill verification")
     parser.add_argument("--daily-review",action="store_true",help="Generate a read-only local daily review report from SQLite")
+    parser.add_argument("--plan-drive-upload",action="store_true",help="Validate and plan a Drive upload without GWS or network access")
+    parser.add_argument("--upload-review",action="store_true",help="Upload one validated daily review pair to Drive; requires --live")
+    parser.add_argument("--report-dir",type=Path,help="Existing daily review directory containing review.md and review.json")
+    parser.add_argument("--max-drive-requests",type=int,help="Maximum explicit GWS invocations for one Drive upload (1..20)")
+    parser.add_argument("--drive-root-folder-id",help="Configured private My Drive Job Radar root folder ID")
     parser.add_argument("--review-window-days",type=int,default=7,help="Daily review lookback window (1..365 days)")
     parser.add_argument("--review-limit",type=int,default=30,help="Maximum actionable entries in daily review (1..1000)")
     parser.add_argument("--include-backlog",action="store_true",help="Include older actionable vacancies in the separate daily-review backlog")
@@ -1235,6 +1240,40 @@ def main(argv=None):
         local_note_action=bool(args.note and not args.add_vacancy and not args.review and not args.update_application)
         local_actions=(args.add_vacancy,args.edit_vacancy is not None,args.vacancies,args.vacancy is not None,args.review is not None,local_note_action,args.apply is not None,args.applications,args.application is not None,args.update_application is not None,args.application_note is not None,args.follow_ups,args.daily_review)
         local_requested=any(local_actions)
+        drive_requested=args.plan_drive_upload or args.upload_review
+        if drive_requested:
+            if args.plan_drive_upload and args.upload_review:
+                raise ValueError("Choose either --plan-drive-upload or --upload-review")
+            if args.report_dir is None:
+                raise ValueError("Drive planning and upload require --report-dir PATH")
+            if args.upload_review and not args.live:
+                raise ValueError("Drive upload requires explicit --live authorization")
+            if args.plan_drive_upload and args.live:
+                raise ValueError("--plan-drive-upload is offline and cannot be combined with --live")
+            if args.upload_review and args.offline:
+                raise ValueError("--upload-review cannot be combined with --offline")
+            incompatible=(args.dry_run,args.plan,args.plan_ats,args.plan_gmail,args.list_companies,args.ats,args.ats_only,args.gmail,args.gmail_only,
+              args.replay is not None,args.gmail_fixtures is not None,args.ats_fixtures is not None,args.persist,db_command>0,args.backfill_classification,
+              local_requested,args.source is not None,args.company is not None,args.ats_provider is not None,args.output_dir is not None,args.db_path is not None,args.evidence_db_path is not None)
+            if any(incompatible):
+                raise ValueError("Drive planning/upload cannot be combined with discovery, replay, persistence, database, or vacancy tracking options")
+            import job_radar_drive as drive
+            try:
+                config=drive.load_drive_config()
+                root_id=args.drive_root_folder_id or config["root_folder_id"]
+                request_limit=config["max_requests"] if args.max_drive_requests is None else args.max_drive_requests
+                if args.plan_drive_upload:
+                    plan=drive.plan_upload(args.report_dir,root_folder_id=root_id,max_requests=request_limit)
+                    print("Drive upload plan (offline): " + json.dumps(plan,sort_keys=True))
+                    return 0
+                receipt=drive.upload_review(args.report_dir,root_folder_id=root_id,max_requests=request_limit,executable=args.gws_executable)
+                print("Drive upload receipt: " + json.dumps(receipt,sort_keys=True))
+                return 0 if receipt["status"]=="complete" and receipt["complete_pair_available"] else 1
+            except drive.DriveUploadError as exc:
+                print(f"Drive upload error: {exc}")
+                return 1
+        if args.report_dir is not None or args.max_drive_requests is not None or args.drive_root_folder_id is not None:
+            raise ValueError("--report-dir, --max-drive-requests, and --drive-root-folder-id require --plan-drive-upload or --upload-review")
         if not args.daily_review and (args.include_backlog or args.backlog_limit!=15):
             raise ValueError("--include-backlog and --backlog-limit require --daily-review")
         if args.evidence_db_path and not args.backfill_classification:
