@@ -1,6 +1,5 @@
 import hashlib
 import json
-import os
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -17,7 +16,7 @@ ROOT_ID = "root-folder-id-123456"
 FOLDER_MIME = "application/vnd.google-apps.folder"
 
 
-def _report(directory, title="Synthetic report"):
+def _report(directory):
     database = directory / "source.sqlite3"
     db.initialize(database)
     summary = review.build_report(database)
@@ -33,11 +32,16 @@ def _write_pair(directory, summary):
 
 class FakeDrive:
     def __init__(self):
+        self.owner_email = "owner@example.invalid"
+        self.permission_rows = [{"id": "owner", "type": "user", "emailAddress": self.owner_email, "role": "owner"}]
         self.items = {ROOT_ID: {"id": ROOT_ID, "name": "Job Radar", "mimeType": FOLDER_MIME,
-                                "parents": [], "trashed": False, "shared": False}}
-        self.permissions = {ROOT_ID: [{"id": "owner", "type": "user", "role": "owner"}]}
+                                "parents": [], "trashed": False, "shared": False,
+                                "owners": [{"emailAddress": self.owner_email, "me": True}]}}
+        self.permissions = {}
+        self.permission_pages = {}
         self.calls = []
         self.fail_kind = None
+        self.change_file_permissions = False
 
     def __call__(self, operation, params=None, *, body=None, upload_path=None, executable=None):
         op = tuple(operation)
@@ -45,7 +49,10 @@ class FakeDrive:
         if op == ("drive", "files", "get"):
             return dict(self.items[params["fileId"]])
         if op == ("drive", "permissions", "list"):
-            return {"permissions": self.permissions.get(params["fileId"], [{"id": "owner", "type": "user", "role": "owner"}])}
+            pages = self.permission_pages.get(params["fileId"])
+            if pages is not None:
+                return pages.get(params.get("pageToken"), {"permissions": []})
+            return {"permissions": self.permissions.get(params["fileId"], self.permission_rows)}
         if op == ("drive", "files", "list"):
             parent = params["q"].split("'", 2)[1]
             return {"files": [dict(item) for item in self.items.values() if parent in item.get("parents", []) and not item.get("trashed")]}
@@ -55,11 +62,17 @@ class FakeDrive:
                 raise drive.DriveUploadError("synthetic upload interruption")
             file_id = f"id-{len(self.items)}-{name}"
             item = {"id": file_id, "name": name, "mimeType": body["mimeType"], "parents": body["parents"],
-                    "trashed": False, "shared": False, "driveId": None}
+                    "trashed": False, "shared": False, "driveId": None,
+                    "owners": [{"emailAddress": self.owner_email, "me": True}]}
             if upload_path is not None:
                 data = Path(upload_path).read_bytes()
                 item.update(appProperties=body["appProperties"], md5Checksum=hashlib.md5(data, usedforsecurity=False).hexdigest(), size=str(len(data)))
             self.items[file_id] = item
+            if upload_path is not None and self.change_file_permissions:
+                self.permissions[file_id] = [
+                    {"id": "owner", "type": "user", "emailAddress": self.owner_email, "role": "owner"},
+                    {"id": "outside", "type": "user", "emailAddress": "outside@example.invalid", "role": "writer"},
+                ]
             return dict(item)
         raise AssertionError(f"unexpected mocked operation: {op}")
 
@@ -119,6 +132,9 @@ def test_drive_call_enforces_allowlist_and_uses_shell_false_bounded_runner():
     assert seen["kwargs"]["shell"] is False and seen["kwargs"]["timeout"] == drive.TIMEOUT
     with pytest.raises(drive.DriveUploadError, match="allowlist"):
         drive.drive_call("drive files delete", {}, executable="/usr/bin/gws", runner=runner)
+    for operation in ("drive permissions create", "drive permissions update", "drive permissions delete", "drive files update"):
+        with pytest.raises(drive.DriveUploadError, match="allowlist"):
+            drive.drive_call(operation, {}, executable="/usr/bin/gws", runner=runner)
     upload_path = Path("/tmp/synthetic-report.md")
     drive.drive_call("drive files create", {"fields": "id"}, body={"name": "review.md"}, upload_path=upload_path,
                      executable="/usr/bin/gws", runner=runner)
@@ -143,6 +159,13 @@ def test_drive_call_stops_on_auth_quota_and_storage_errors(stderr, expected):
     Result.stderr = stderr
     with pytest.raises(drive.DriveUploadError, match=expected):
         drive.drive_call("drive files list", {}, executable="gws", runner=lambda *a, **k: Result())
+
+
+def test_drive_diagnostics_do_not_echo_private_permission_addresses():
+    class Result: returncode, stdout, stderr = 1, b"{}", b"403 permission denied for private@example.invalid"
+    with pytest.raises(drive.DriveUploadError) as exc:
+        drive.drive_call("drive permissions list", {"fileId": ROOT_ID}, executable="gws", runner=lambda *a, **k: Result())
+    assert "private@example.invalid" not in str(exc.value)
 
 
 def test_initial_upload_and_identical_repeat_are_idempotent(tmp_path):
@@ -209,7 +232,141 @@ def test_remote_checksum_conflict_and_shared_destination_stop_without_changes(tm
     assert conflict["status"] == "failed" and "checksum conflicts" in conflict["error_summary"]
     other = FakeDrive(); other.permissions[ROOT_ID] = [{"id": "anyone", "type": "anyone", "role": "reader"}]
     blocked = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=other, receipt_dir=tmp_path / "blocked-receipts")
-    assert blocked["status"] == "failed" and "shared or unexpected permissions" in blocked["error_summary"]
+    assert blocked["status"] == "failed" and "individual account" in blocked["error_summary"]
+
+
+TRUSTED = ("owner@example.invalid", "delegate@example.invalid")
+PERMITTED = ("owner", "writer")
+
+
+def _trusted_fake(*, inherited=False):
+    fake = FakeDrive()
+    fake.items[ROOT_ID]["shared"] = True
+    owner = {"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"}
+    delegate = {"id": "delegate", "type": "user", "emailAddress": "delegate@example.invalid", "role": "writer"}
+    fake.permissions[ROOT_ID] = [owner, delegate]
+    if inherited:
+        delegate = {**delegate, "permissionDetails": [{"inherited": True, "inheritedFrom": ROOT_ID, "permissionType": "member", "role": "writer"}]}
+    fake.permission_rows = [owner, delegate]
+    return fake
+
+
+def _existing_destination(fake, report_date):
+    parent = ROOT_ID
+    for index, name in enumerate(("Daily Reports", report_date[:4], report_date[5:7], report_date)):
+        folder_id = f"existing-folder-{index}"
+        fake.items[folder_id] = {"id": folder_id, "name": name, "mimeType": FOLDER_MIME, "parents": [parent],
+                                 "trashed": False, "shared": False,
+                                 "owners": [{"emailAddress": fake.owner_email, "me": True}]}
+        parent = folder_id
+
+
+def test_explicitly_trusted_owner_and_editor_allow_shared_mydrive_and_inherited_access(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake(inherited=True)
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "complete"
+    assert receipt["complete_pair_available"]
+    assert receipt["explicit_gws_invocations"] == 20
+    assert any(call[0] == ("drive", "permissions", "list") and "emailAddress" in call[1]["fields"] for call in fake.calls)
+
+
+@pytest.mark.parametrize("permissions,trusted,roles,expected", [
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "delegate", "type": "user", "emailAddress": "delegate@example.invalid", "role": "writer"}], TRUSTED, ("owner",), "unapproved role"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "outside", "type": "user", "emailAddress": "unknown@example.invalid", "role": "writer"}], TRUSTED, PERMITTED, "outside the trusted allowlist"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "outside", "type": "user", "emailAddress": "unknown@example.invalid", "role": "reader"}], TRUSTED, ("owner", "reader"), "outside the trusted allowlist"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "reader", "type": "user", "emailAddress": "delegate@example.invalid", "role": "reader"}], TRUSTED, PERMITTED, "unapproved role"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "missing", "type": "user", "role": "writer"}], TRUSTED, PERMITTED, "individual account"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "domain", "type": "domain", "emailAddress": "example.invalid", "role": "writer"}], TRUSTED, PERMITTED, "individual account"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "group", "type": "group", "emailAddress": "group@example.invalid", "role": "writer"}], TRUSTED, PERMITTED, "individual account"),
+    ([{"id": "owner", "type": "user", "emailAddress": "owner@example.invalid", "role": "owner"},
+      {"id": "anyone", "type": "anyone", "role": "reader"}], TRUSTED, PERMITTED, "individual account"),
+])
+def test_untrusted_accounts_and_unsupported_permission_roles_are_rejected(tmp_path, permissions, trusted, roles, expected):
+    report_dir = _report(tmp_path / "reports")
+    fake = FakeDrive(); fake.items[ROOT_ID]["shared"] = True; fake.permissions[ROOT_ID] = permissions
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=trusted, permitted_roles=roles)
+    assert receipt["status"] == "failed" and expected in receipt["error_summary"]
+    assert not receipt["complete_pair_available"]
+
+
+def test_owner_only_default_rejects_shared_flag_and_permissions_without_explicit_allowlist(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = FakeDrive(); fake.items[ROOT_ID]["shared"] = True
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts")
+    assert receipt["status"] == "failed" and "owner-only mode" in receipt["error_summary"]
+
+
+def test_shared_drives_are_rejected_even_with_trusted_accounts(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake()
+    fake.items[ROOT_ID]["driveId"] = "synthetic-shared-drive"
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "failed" and "outside private My Drive" in receipt["error_summary"]
+
+
+def test_authenticated_owner_metadata_is_required_and_must_match_permission_owner(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = FakeDrive(); fake.items[ROOT_ID]["owners"] = [{"emailAddress": "other@example.invalid", "me": False}]
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts")
+    assert receipt["status"] == "failed" and "authenticated GWS user" in receipt["error_summary"]
+
+
+def test_permission_pages_are_all_checked_and_email_addresses_stay_private(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake()
+    _existing_destination(fake, drive.validate_report_pair(report_dir)["date"])
+    owner = fake.permissions[ROOT_ID][0]
+    delegate = fake.permissions[ROOT_ID][1]
+    fake.permission_pages[ROOT_ID] = {None: {"permissions": [owner], "nextPageToken": "second"}, "second": {"permissions": [delegate]}}
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "complete"
+    root_permission_calls = [x for x in fake.calls if x[0] == ("drive", "permissions", "list") and x[1]["fileId"] == ROOT_ID]
+    assert len(root_permission_calls) == 2 and root_permission_calls[1][1]["pageToken"] == "second"
+    receipt_json = json.dumps(receipt)
+    assert "owner@example.invalid" not in receipt_json and "delegate@example.invalid" not in receipt_json
+
+
+def test_permission_change_during_upload_is_detected_before_pair_completion(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = _trusted_fake(); fake.change_file_permissions = True
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "failed" and not receipt["complete_pair_available"]
+    assert "outside the trusted allowlist" in receipt["error_summary"] or "individual account" in receipt["error_summary"]
+    assert "outside@example.invalid" not in receipt["error_summary"]
+    assert all(email not in json.dumps(receipt) for email in ("owner@example.invalid", "outside@example.invalid"))
+
+
+def test_request_budget_can_fail_closed_during_permission_verification(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fake = FakeDrive()
+    # Root get, root permissions, first child-list and folder creation consume four calls.
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, max_requests=4, call=fake,
+                                  receipt_dir=tmp_path / "receipts")
+    assert receipt["status"] == "failed" and receipt["explicit_gws_invocations"] == 4
+    assert "budget exhausted" in receipt["error_summary"]
+
+
+def test_local_drive_config_accepts_generic_trusted_accounts_and_rejects_unsafe_roles(tmp_path):
+    config = tmp_path / "drive.toml"
+    config.write_text('[drive]\nenabled_by_default = false\nroot_folder_id = "fake-root-folder-123"\ntrusted_accounts = ["owner@example.invalid", "delegate@example.invalid"]\npermitted_roles = ["owner", "writer"]\n', encoding="utf-8")
+    value = drive.load_drive_config(config)
+    assert value["trusted_accounts"] == list(TRUSTED) and value["permitted_roles"] == list(PERMITTED)
+    config.write_text('[drive]\nenabled_by_default = false\ntrusted_accounts = ["owner@example.invalid"]\npermitted_roles = ["owner", "organizer"]\n', encoding="utf-8")
+    with pytest.raises(drive.DriveUploadError, match="unsupported role"):
+        drive.load_drive_config(config)
 
 
 def test_ambiguous_folders_and_budget_exhaustion_fail_safely(tmp_path):

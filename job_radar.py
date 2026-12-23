@@ -1266,7 +1266,8 @@ def main(argv=None):
                     plan=drive.plan_upload(args.report_dir,root_folder_id=root_id,max_requests=request_limit)
                     print("Drive upload plan (offline): " + json.dumps(plan,sort_keys=True))
                     return 0
-                receipt=drive.upload_review(args.report_dir,root_folder_id=root_id,max_requests=request_limit,executable=args.gws_executable)
+                receipt=drive.upload_review(args.report_dir,root_folder_id=root_id,max_requests=request_limit,executable=args.gws_executable,
+                  trusted_accounts=config["trusted_accounts"],permitted_roles=config["permitted_roles"])
                 print("Drive upload receipt: " + json.dumps(receipt,sort_keys=True))
                 return 0 if receipt["status"]=="complete" and receipt["complete_pair_available"] else 1
             except drive.DriveUploadError as exc:

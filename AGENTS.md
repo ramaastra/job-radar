@@ -100,9 +100,21 @@
 
 - Drive uploads are opt-in through `--upload-review --report-dir PATH --live`; planning uses `--plan-drive-upload --report-dir PATH` and performs no subprocess or network operation. Never upload automatically after report generation. Reject combinations with discovery, replay, persistence, database mutation, or vacancy-tracking commands.
 - Upload only a validated `review.md`/`review.json` pair rendered from the same schema-v2 sanitized report model. Require regular non-symlink files and directories, valid date/timezone provenance, at most 2 MiB per file, strict recognized JSON keys, and sanitizer-idempotent JSON. Do not upload other directory contents.
-- Keep the root folder ID in ignored `config/drive.local.toml` or pass an explicit CLI override. Resolve only the parent-scoped `Job Radar/Daily Reports/YYYY/MM/YYYY-MM-DD` hierarchy. Reject duplicate folder names, shared-drive/public/unexpected permissions and conflicting remote metadata. Never change sharing.
+- Keep the root folder ID and optional `trusted_accounts` / `permitted_roles` in ignored `config/drive.local.toml` or pass an explicit root-ID CLI override. With no trusted accounts, allow only the authenticated owner. In allowlist mode, the owner must still match Drive `owners[].me`; every returned permission on the root, all destination folders and report files must be an individual explicitly trusted account with a configured permitted role. Request and validate `type`, `role`, `emailAddress`, and inherited-permission details across all pages. Reject public, domain, group, unknown, missing-identity, unsupported-role, shared-drive, or unverifiable access. `shared: true` is allowed only in allowlist mode after all permission checks pass. Never log or receipt email addresses and never change sharing.
+- Generic local configuration syntax (use placeholder values only in docs/tests):
+
+  ```toml
+  [drive]
+  enabled_by_default = false
+  root_folder_id = "<local-private-folder-id>"
+  trusted_accounts = ["owner@example.invalid", "delegate@example.invalid"]
+  permitted_roles = ["owner", "writer"]
+  ```
+
+  `writer` is Drive's editor role. The owner address must be the authenticated GWS user's address; every configured account is explicitly trusted for only the listed roles.
+- Resolve only the parent-scoped `Job Radar/Daily Reports/YYYY/MM/YYYY-MM-DD` hierarchy. Reject duplicate folder names and conflicting remote metadata.
 - Drive GWS allowlist is limited to `drive files get`, `drive files list`, `drive files create`, and read-only `drive permissions list`. Use argument arrays with `shell=False`, bounded timeout/output, explicit pagination, no `--page-all`, no retries, and a maximum 20 explicit invocations per upload. GWS may do internal HTTP/token work, so do not claim exact underlying request counts.
 - Use SHA-256 report-pair/file identity plus remote metadata, size, and MD5 verification. Identical pairs are reused; changed same-day pairs get deterministic `review-r<full-pair-sha256>` names; partial pairs resume without overwriting. Never delete or replace Drive files. Keep a restrictive local receipt only under ignored `output/drive-upload-receipts/`.
 - Never upload databases, raw discovery/Gmail inputs, configs, CVs, cover letters, private notes, or arbitrary files. Inspect reports before upload; pattern-based sanitization is not exhaustive. Stop on authentication, keyring, quota, storage, permission, timeout, or malformed-response failures. Do not initiate auth, change scopes, alter sharing, or add services.
-- Drive remains within Google Workspace Standard Tier. The user reported a Google Cloud Console check showing no linked billing account; do not infer or change billing state. Never link billing, start a trial, enable Scaled Tier, request quota increases, or purchase storage.
+- Drive remains within Google Workspace Standard Tier. The user reported a Google Cloud Console check showing no linked billing account; do not infer or change billing state. Never link billing, start a trial, enable Scaled Tier, request quota increases, or purchase storage. Permission pages share the 20-call budget; validation can consume the full budget when all four folders and both files are newly created, and pagination may exhaust it.
 - For GWS 0.22.5, the installed package README locally documents `drive files list --params` and `drive files create --json ... --upload`. Local schemas for `files.get` and `permissions.list` were unavailable without a discovery lookup, so their live syntax remains unverified until a separately authorized check. `gws drive --help` can attempt network discovery and must not be run as an assumed-offline check.

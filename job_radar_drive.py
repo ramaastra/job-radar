@@ -13,7 +13,6 @@ import tempfile
 import tomllib
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import job_radar_review as review
@@ -25,8 +24,8 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 TIMEOUT = 60
 MAX_OUTPUT = 4 * 1024 * 1024
 RECEIPT_DIR = Path(__file__).resolve().parent / "output" / "drive-upload-receipts"
-FIELDS = "files(id,name,mimeType,parents,trashed,shared,driveId,appProperties,md5Checksum,size),nextPageToken"
-ITEM_FIELDS = "id,name,mimeType,parents,trashed,shared,driveId,appProperties,md5Checksum,size"
+FIELDS = "files(id,name,mimeType,parents,trashed,shared,driveId,owners(emailAddress,me,permissionId),appProperties,md5Checksum,size),nextPageToken"
+ITEM_FIELDS = "id,name,mimeType,parents,trashed,shared,driveId,owners(emailAddress,me,permissionId),appProperties,md5Checksum,size"
 ALLOWED = {
     ("drive", "files", "get"),
     ("drive", "files", "list"),
@@ -78,7 +77,22 @@ def load_drive_config(path=DEFAULT_CONFIG):
     budget = data.get("max_requests", MAX_REQUESTS)
     if type(budget) is not int or not 1 <= budget <= MAX_REQUESTS:
         raise DriveUploadError(f"Drive request budget must be between 1 and {MAX_REQUESTS}")
-    return {"enabled_by_default": False, "root_folder_id": root, "max_requests": budget}
+    trusted = data.get("trusted_accounts", [])
+    roles = data.get("permitted_roles", ["owner"])
+    if not isinstance(trusted, list) or any(not isinstance(x, str) or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", x) for x in trusted):
+        raise DriveUploadError("Drive trusted_accounts must be a list of individual account email addresses")
+    trusted = [x.casefold() for x in trusted]
+    if len(set(trusted)) != len(trusted):
+        raise DriveUploadError("Drive trusted_accounts may not contain duplicate accounts")
+    if not isinstance(roles, list) or not roles or any(not isinstance(x, str) or x not in {"owner", "writer", "reader", "commenter"} for x in roles):
+        raise DriveUploadError("Drive permitted_roles contains an unsupported role")
+    roles = list(dict.fromkeys(roles))
+    if "owner" not in roles or (not trusted and roles != ["owner"]):
+        raise DriveUploadError("Owner-only mode requires only the owner role; trusted-account mode must allow the owner")
+    if trusted and len(trusted) < 2:
+        raise DriveUploadError("Trusted-account mode requires the owner and at least one additional trusted account")
+    return {"enabled_by_default": False, "root_folder_id": root, "max_requests": budget,
+            "trusted_accounts": trusted, "permitted_roles": roles}
 
 
 def _check_path(path):
@@ -231,8 +245,10 @@ class _Budget:
 def _metadata(item, *, name=None, parent=None, mime=None):
     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
         raise DriveUploadError("Drive returned malformed file metadata")
-    if item.get("trashed") is True or item.get("shared") is True or item.get("driveId"):
-        raise DriveUploadError("Drive destination is trashed, shared, or outside private My Drive")
+    if type(item.get("shared")) is not bool:
+        raise DriveUploadError("Drive sharing metadata is missing or unverifiable")
+    if item.get("trashed") is True or item.get("driveId"):
+        raise DriveUploadError("Drive destination is trashed or outside private My Drive")
     if name is not None and item.get("name") != name:
         raise DriveUploadError("Drive returned unexpected destination name")
     if parent is not None and parent not in (item.get("parents") or []):
@@ -242,25 +258,89 @@ def _metadata(item, *, name=None, parent=None, mime=None):
     return item
 
 
-def _permissions(budget, file_id):
+def _authenticated_owner(item):
+    owners = item.get("owners")
+    if not isinstance(owners, list):
+        raise DriveUploadError("Drive owner metadata is missing or unverifiable")
+    current = [owner for owner in owners if isinstance(owner, dict) and owner.get("me") is True]
+    if len(current) != 1 or len(owners) != 1:
+        raise DriveUploadError("Drive item is not verifiably owned by the authenticated GWS user")
+    email = current[0].get("emailAddress")
+    if not isinstance(email, str) or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+        raise DriveUploadError("Authenticated Drive owner identity is missing or unverifiable")
+    return email.casefold()
+
+
+def _permission_policy(trusted_accounts, permitted_roles):
+    if not isinstance(trusted_accounts, (list, tuple)) or any(not isinstance(x, str) or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", x) for x in trusted_accounts):
+        raise DriveUploadError("Drive trusted-account policy is invalid")
+    trusted = tuple(x.strip().casefold() for x in trusted_accounts)
+    if len(set(trusted)) != len(trusted):
+        raise DriveUploadError("Drive trusted-account policy contains duplicates")
+    if not isinstance(permitted_roles, (list, tuple)) or not permitted_roles or any(not isinstance(x, str) or x not in {"owner", "writer", "reader", "commenter"} for x in permitted_roles):
+        raise DriveUploadError("Drive permitted-role policy is invalid")
+    roles = tuple(dict.fromkeys(permitted_roles))
+    if "owner" not in roles or (not trusted and roles != ("owner",)):
+        raise DriveUploadError("Owner-only mode permits only owner; trusted mode must permit the authenticated owner")
+    if trusted and len(trusted) < 2:
+        raise DriveUploadError("Trusted-account mode requires the authenticated owner and at least one other account")
+    return trusted, roles
+
+
+def _permissions(budget, item, trusted_accounts, permitted_roles, expected_owner):
+    file_id = item["id"]
+    owner_email = _authenticated_owner(item)
+    if owner_email != expected_owner:
+        raise DriveUploadError("Drive item ownership changed during upload")
+    if item["shared"] and not trusted_accounts:
+        raise DriveUploadError("Shared Drive item is rejected in owner-only mode")
     token, tokens, permissions = None, set(), []
     while True:
         params = {"fileId": file_id, "pageSize": 100,
-                  "fields": "permissions(id,type,role,deleted,permissionDetails(inherited,inheritedFrom,permissionType,role)),nextPageToken"}
+                  "fields": "permissions(id,type,role,emailAddress,deleted,permissionDetails(inherited,inheritedFrom,permissionType,role)),nextPageToken"}
         if token: params["pageToken"] = token
         response = budget.call(("drive", "permissions", "list"), params)
         batch = response.get("permissions")
         if not isinstance(batch, list):
             raise DriveUploadError("Drive permissions response was malformed")
-        permissions.extend(x for x in batch if isinstance(x, dict) and not x.get("deleted"))
+        for permission in batch:
+            if not isinstance(permission, dict):
+                raise DriveUploadError("Drive permission metadata was malformed")
+            if permission.get("deleted") is True:
+                continue
+            if permission.get("deleted") not in (False, None):
+                raise DriveUploadError("Drive permission deletion metadata was unverifiable")
+            email = permission.get("emailAddress")
+            role = permission.get("role")
+            if permission.get("type") != "user" or not isinstance(email, str) or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+                raise DriveUploadError("Drive permission grantee is not a verifiable individual account")
+            email = email.casefold()
+            if role not in permitted_roles:
+                raise DriveUploadError("Drive permission has an unsupported or unapproved role")
+            if trusted_accounts and email not in trusted_accounts:
+                raise DriveUploadError("Drive permission belongs to an account outside the trusted allowlist")
+            details = permission.get("permissionDetails")
+            if details is not None:
+                if not isinstance(details, list):
+                    raise DriveUploadError("Drive inherited-permission metadata was malformed")
+                for detail in details:
+                    if not isinstance(detail, dict) or ("inherited" in detail and type(detail["inherited"]) is not bool):
+                        raise DriveUploadError("Drive inherited-permission metadata was incomplete")
+                    if detail.get("inherited") is True and (not isinstance(detail.get("inheritedFrom"), str) or not detail["inheritedFrom"]):
+                        raise DriveUploadError("Drive inherited permission source is missing or unverifiable")
+                    if detail.get("role") is not None and detail["role"] != role:
+                        raise DriveUploadError("Drive inherited permission role conflicts with the effective role")
+            permissions.append({"email": email, "role": role})
         next_token = response.get("nextPageToken")
         if not next_token: break
         if not isinstance(next_token, str) or next_token in tokens:
             raise DriveUploadError("Drive permissions pagination returned an invalid repeated token")
         tokens.add(next_token); token = next_token
-    owners = [p for p in permissions if p.get("type") == "user" and p.get("role") == "owner"]
-    if len(owners) != 1 or len(permissions) != 1:
-        raise DriveUploadError("Drive destination has shared or unexpected permissions; no sharing changes were made")
+    owners = [p for p in permissions if p["role"] == "owner"]
+    if len(owners) != 1 or owners[0]["email"] != owner_email:
+        raise DriveUploadError("Drive owner permission does not match the authenticated GWS user")
+    if not trusted_accounts and (len(permissions) != 1 or permissions[0]["email"] != owner_email):
+        raise DriveUploadError("Drive destination has shared or unexpected permissions in owner-only mode")
 
 
 def _list_children(budget, parent):
@@ -281,15 +361,17 @@ def _list_children(budget, parent):
     return all_items
 
 
-def _resolve_folder(budget, root_id, report_date):
+def _resolve_folder(budget, root_id, report_date, trusted_accounts, permitted_roles):
     if not isinstance(root_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", root_id):
         raise DriveUploadError("A valid locally configured Job Radar My Drive root folder ID is required")
     root = budget.call(("drive", "files", "get"), {"fileId": root_id, "fields": ITEM_FIELDS})
     root = _metadata(root, name="Job Radar", mime="application/vnd.google-apps.folder")
     if root["id"] != root_id:
         raise DriveUploadError("Configured Drive root ID did not match returned metadata")
-    _permissions(budget, root_id)
+    owner_email = _authenticated_owner(root)
+    _permissions(budget, root, trusted_accounts, permitted_roles, owner_email)
     parent = root_id
+    destination = root
     components = ("Daily Reports", report_date[:4], report_date[5:7], report_date)
     for name in components:
         children = _list_children(budget, parent)
@@ -301,13 +383,14 @@ def _resolve_folder(budget, root_id, report_date):
             raise DriveUploadError("Multiple matching Drive folders found under the expected parent; destination is ambiguous")
         if matches:
             folder = _metadata(matches[0], name=name, parent=parent, mime="application/vnd.google-apps.folder")
-            _permissions(budget, folder["id"])
         else:
             folder = budget.call(("drive", "files", "create"), {"fields": ITEM_FIELDS}, body={
                 "name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent]})
             folder = _metadata(folder, name=name, parent=parent, mime="application/vnd.google-apps.folder")
+        _permissions(budget, folder, trusted_accounts, permitted_roles, owner_email)
         parent = folder["id"]
-    return parent
+        destination = folder
+    return parent, owner_email, destination
 
 
 def _verify_remote(item, *, parent, name, kind, report, expected_sha):
@@ -325,7 +408,7 @@ def _verify_remote(item, *, parent, name, kind, report, expected_sha):
     return item["id"]
 
 
-def _upload_pair(budget, folder_id, children, report, receipt):
+def _upload_pair(budget, folder_id, children, report, receipt, trusted_accounts, permitted_roles, owner_email):
     matching = {"md": [], "json": []}
     known_pairs = {}
     for item in children:
@@ -366,6 +449,7 @@ def _upload_pair(budget, folder_id, children, report, receipt):
         revision = any(item.get("name") in {"review.md", "review.json"} for item in children)
         suffix = "-r" + report["pair_sha256"] if revision else ""
     created = {}
+    remote_items = {}
     for kind, local_name, mime in (("md", "review.md", "text/markdown"), ("json", "review.json", "application/json")):
         expected_name = f"review{suffix}.{kind}"
         existing = matching[kind][0] if matching[kind] else None
@@ -374,7 +458,7 @@ def _upload_pair(budget, folder_id, children, report, receipt):
                 raise DriveUploadError("Remote report pair uses conflicting revision names")
             created[local_name] = {"id": _verify_remote(existing, parent=folder_id, name=expected_name, kind=kind, report=report, expected_sha=report["sha256"][local_name]), "status": "skipped" if fully_existing else "reused"}
             receipt["files"][local_name] = created[local_name]
-            _permissions(budget, existing["id"])
+            remote_items[local_name] = existing
             continue
         collision = [x for x in children if x.get("name") == expected_name]
         if collision:
@@ -387,11 +471,16 @@ def _upload_pair(budget, folder_id, children, report, receipt):
                 "name": expected_name, "mimeType": mime, "parents": [folder_id], "appProperties": app_props},
                 upload_path=report["paths"][local_name])
             remote_id = _verify_remote(response, parent=folder_id, name=expected_name, kind=kind, report=report, expected_sha=report["sha256"][local_name])
+            receipt["files"][local_name] = {"id": remote_id, "status": "pending"}
+            remote_items[local_name] = response
         except DriveUploadError:
-            receipt["files"][local_name] = {"id": None, "status": "failed"}
+            partial = receipt["files"].get(local_name, {})
+            receipt["files"][local_name] = {"id": partial.get("id"), "status": "failed"}
             raise
         created[local_name] = {"id": remote_id, "status": "created"}
         receipt["files"][local_name] = created[local_name]
+    for local_name in ("review.md", "review.json"):
+        _permissions(budget, remote_items[local_name], trusted_accounts, permitted_roles, owner_email)
     return created
 
 
@@ -427,18 +516,21 @@ def plan_upload(report_dir, *, root_folder_id="", max_requests=MAX_REQUESTS):
             "planned_files": ["review.md", "review.json"], "network_requests": 0}
 
 
-def upload_review(report_dir, *, root_folder_id, max_requests=MAX_REQUESTS, executable=None, call=drive_call, receipt_dir=RECEIPT_DIR):
+def upload_review(report_dir, *, root_folder_id, max_requests=MAX_REQUESTS, executable=None, call=drive_call,
+                  receipt_dir=RECEIPT_DIR, trusted_accounts=(), permitted_roles=("owner",)):
     report = validate_report_pair(report_dir)
     directory = report["directory"]
     budget = _Budget(max_requests, executable, call)
+    trusted_accounts, permitted_roles = _permission_policy(trusted_accounts, permitted_roles)
     receipt = {"report_date": report["date"], "status": "failed", "sha256": report["sha256"],
                "destination_folder_id": None, "files": {}, "explicit_gws_invocations": 0,
                "error_summary": None, "complete_pair_available": False}
     try:
-        folder_id = _resolve_folder(budget, root_folder_id, report["date"])
+        folder_id, owner_email, destination = _resolve_folder(budget, root_folder_id, report["date"], trusted_accounts, permitted_roles)
         receipt["destination_folder_id"] = folder_id
         children = _list_children(budget, folder_id)
-        items = _upload_pair(budget, folder_id, children, report, receipt)
+        items = _upload_pair(budget, folder_id, children, report, receipt, trusted_accounts, permitted_roles, owner_email)
+        _permissions(budget, destination, trusted_accounts, permitted_roles, owner_email)
         receipt["files"] = items
         receipt["status"] = "complete"
         receipt["complete_pair_available"] = set(items) == {"review.md", "review.json"}

@@ -2,3 +2,5 @@
 enabled_by_default = false
 root_folder_id = ""
 max_requests = 20
+trusted_accounts = []
+permitted_roles = ["owner"]
