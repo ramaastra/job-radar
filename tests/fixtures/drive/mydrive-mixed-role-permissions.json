@@ -1,0 +1,35 @@
+{
+  "permissions": [
+    {
+      "emailAddress": "owner@example.invalid",
+      "id": "synthetic-owner",
+      "permissionDetails": [
+        {
+          "inherited": true,
+          "permissionType": "file",
+          "role": "writer"
+        },
+        {
+          "inherited": false,
+          "permissionType": "file",
+          "role": "owner"
+        }
+      ],
+      "role": "owner",
+      "type": "user"
+    },
+    {
+      "emailAddress": "delegate@example.invalid",
+      "id": "synthetic-delegate",
+      "permissionDetails": [
+        {
+          "inherited": false,
+          "permissionType": "file",
+          "role": "writer"
+        }
+      ],
+      "role": "writer",
+      "type": "user"
+    }
+  ]
+}

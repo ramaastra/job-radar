@@ -324,7 +324,8 @@ def _permissions(budget, item, trusted_accounts, permitted_roles, expected_owner
                 if not isinstance(details, list):
                     raise DriveUploadError("Drive inherited-permission metadata was malformed")
                 for detail in details:
-                    if not isinstance(detail, dict) or ("inherited" in detail and type(detail["inherited"]) is not bool):
+                    if (not isinstance(detail, dict) or type(detail.get("inherited")) is not bool
+                            or not isinstance(detail.get("permissionType"), str) or not detail["permissionType"]):
                         raise DriveUploadError("Drive inherited-permission metadata was incomplete")
                     # Drive documents inheritedFrom as populated only for shared-drive
                     # items. Those are rejected by _metadata; My Drive can therefore
@@ -336,8 +337,9 @@ def _permissions(budget, item, trusted_accounts, permitted_roles, expected_owner
                         if detail.get("inherited") is not True:
                             raise DriveUploadError("Drive inheritance metadata is contradictory")
                         raise DriveUploadError("Shared-drive inheritance source conflicts with a My Drive item")
-                    if detail.get("role") is not None and detail["role"] != role:
-                        raise DriveUploadError("Drive inherited permission role conflicts with the effective role")
+                    detail_role = detail.get("role")
+                    if not isinstance(detail_role, str) or detail_role not in permitted_roles:
+                        raise DriveUploadError("Drive permission detail has an unsupported or unapproved role")
             permissions.append({"email": email, "role": role})
         next_token = response.get("nextPageToken")
         if not next_token: break

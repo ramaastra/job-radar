@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -276,6 +277,41 @@ def test_explicitly_trusted_owner_and_editor_allow_shared_mydrive_and_inherited_
     assert set(fake.items).issubset(permission_checked_ids)
 
 
+def test_sanitized_live_mixed_role_response_completes_full_upload_workflow(tmp_path):
+    report_dir = _report(tmp_path / "reports")
+    fixture_path = Path(__file__).parent / "fixtures" / "drive" / "mydrive-mixed-role-permissions.json"
+    fake = FakeDrive()
+    fake.items[ROOT_ID]["shared"] = True
+    fake.permission_rows = json.loads(fixture_path.read_text(encoding="utf-8"))["permissions"]
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "complete" and receipt["complete_pair_available"]
+    checked_ids = {call[1]["fileId"] for call in fake.calls if call[0] == ("drive", "permissions", "list")}
+    assert set(fake.items).issubset(checked_ids)
+    assert receipt["explicit_gws_invocations"] == 20
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    ("unauthorized-detail-role", "permission detail has an unsupported or unapproved role"),
+    ("unknown-account", "outside the trusted allowlist"),
+])
+def test_mixed_role_response_still_rejects_unapproved_details_and_accounts(tmp_path, mutation, expected):
+    report_dir = _report(tmp_path / "reports")
+    fixture_path = Path(__file__).parent / "fixtures" / "drive" / "mydrive-mixed-role-permissions.json"
+    rows = json.loads(fixture_path.read_text(encoding="utf-8"))["permissions"]
+    if mutation == "unauthorized-detail-role":
+        rows[0]["permissionDetails"][0]["role"] = "commenter"
+    else:
+        rows[1]["emailAddress"] = "unknown@example.invalid"
+    fake = FakeDrive()
+    fake.items[ROOT_ID]["shared"] = True
+    fake.permission_rows = deepcopy(rows)
+    receipt = drive.upload_review(report_dir, root_folder_id=ROOT_ID, call=fake, receipt_dir=tmp_path / "receipts",
+                                  trusted_accounts=TRUSTED, permitted_roles=PERMITTED)
+    assert receipt["status"] == "failed" and expected in receipt["error_summary"]
+    assert not receipt["complete_pair_available"]
+
+
 def test_owner_only_mydrive_without_inheritance_metadata_remains_valid(tmp_path):
     report_dir = _report(tmp_path / "reports")
     fake = FakeDrive()
@@ -302,6 +338,8 @@ def test_inherited_mydrive_without_source_still_rejects_unauthorized_effective_p
 @pytest.mark.parametrize("detail", [
     "not-an-object",
     {"inherited": "true", "role": "writer"},
+    {"permissionType": "file", "role": "writer"},
+    {"inherited": True, "role": "writer"},
     {"inherited": True, "inheritedFrom": "", "role": "writer"},
     {"inherited": False, "inheritedFrom": "some-parent", "role": "writer"},
     {"inherited": True, "inheritedFrom": "some-shared-drive-parent", "role": "writer"},
