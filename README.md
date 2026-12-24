@@ -66,7 +66,7 @@ python -m pip install -e '.[dev]'
 job-radar --help
 ```
 
-Review the checked-in configuration before using it. In particular, `config/candidate.toml` contains candidate preference configuration in this checkout; the ignored `config/candidate.local.toml` overrides only keys it contains, so other tracked preferences remain effective. Keep actual personal values local and inspect inherited settings before relying on results. A bare command is safe and prints guidance. Planning is offline:
+The checked-in `config/candidate.toml` is a fictional baseline for examples, not a recommendation for your job search. The default loader shallowly overlays keys from the ignored `config/candidate.local.toml`; unspecified keys retain the generic baseline. Customize the baseline or add your private preferences to the ignored override before relying on results. An explicit `--profile PATH` loads that file directly. A bare command is safe and prints guidance. Planning is offline:
 
 ```bash
 job-radar --plan

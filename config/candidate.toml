@@ -2,7 +2,7 @@
 # Put personal settings in the ignored config/candidate.local.toml override.
 primary_roles = ["Backend Developer"]
 secondary_roles = ["Frontend Developer"]
-preferred_role_categories = ["backend", "general_software"]
+preferred_role_categories = ["backend", "full_stack", "general_software", "web_development", "ai_application"]
 secondary_role_categories = ["frontend"]
 excluded_role_categories = ["non_development", "ai_training", "native_mobile"]
 preferred_technologies = ["Python"]

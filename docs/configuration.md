@@ -2,12 +2,12 @@
 
 ## File layers and precedence
 
-Tracked files under `config/` include generic defaults and operational configuration. Review values before sharing: the current `candidate.toml` is candidate preference configuration, not a public sample profile. Never put credentials, private candidate details, real email addresses, Drive IDs, local machine paths, or other personal values in tracked configuration. Keep real candidate values in the ignored `candidate.local.toml` overlay.
+Tracked files under `config/` contain generic defaults and operational configuration. `candidate.toml` is a fictional baseline profile for examples; customize it before using results. Keep personal preferences in the ignored `candidate.local.toml` override. Never put credentials, private candidate details, real email addresses, Drive IDs, machine-specific paths, or other personal values in tracked configuration.
 
 | File | Purpose | Local override behavior |
 | --- | --- | --- |
 | `sources.toml` | Source registry and Brave search allocation | Select another file with `--config PATH`; no implicit `.local` overlay. |
-| `candidate.toml` | Candidate preferences used for classification and search planning; current tracked values need privacy review | When the default path is selected, `candidate.local.toml` shallowly replaces only the top-level keys it contains. An explicit `--profile PATH` loads that file without the implicit local overlay. |
+| `candidate.toml` | Fictional baseline used for classification and search planning examples | With the default path, `candidate.local.toml` shallowly replaces keys it contains. An explicit `--profile PATH` loads that file directly, without the implicit local overlay. |
 | `companies.toml` | Greenhouse/Lever board IDs and verification evidence | Loaded from repository config; edits must be supported by board verification evidence. |
 | `gmail.toml` | Gmail label, lookback, message/request caps, safe defaults | CLI values override label and caps for a run. The loader has no Gmail local overlay. |
 | `drive.toml` | Disabled-by-default Drive upload settings | `drive.local.toml` is merged over the default. `--drive-root-folder-id` can override only the root for explicit planning/upload. |
@@ -24,9 +24,7 @@ Brave has an eight-request hard maximum. Himalayas has a three-request daily pip
 
 ## Candidate profile
 
-`candidate.toml` is used by local search planning and heuristic classification. The checked-in file contains configured candidate preferences, which may reveal job-search information. It is not a generic sample profile. The ignored `candidate.local.toml` overlay shallowly replaces only keys it defines; omitted role, technology, employment, or other preference keys continue to come from the tracked file. Copying only experience fields into the override does not remove the tracked preferences from another user's effective profile.
-
-Keep actual candidate settings in the ignored `candidate.local.toml` file. The current tracked profile needs a separate privacy-safe replacement after the scheduled operational acceptance, because the daily pipeline fingerprints the tracked profile file as configuration. Until then, users should inspect and explicitly customize the candidate profile before relying on its results. Do not expose profile values in command output, issues, examples, or other tracked artifacts.
+`candidate.toml` is used by local search planning and heuristic classification. The checked-in profile is fictional and deliberately generic; it does not represent an individual candidate. With the default path, the ignored `candidate.local.toml` shallowly replaces only top-level keys it defines, so omitted keys retain the generic tracked values. Customize the tracked baseline or define all relevant personal settings in the ignored override before relying on results. An explicit `--profile PATH` bypasses the implicit override. Do not expose personal profile values in command output, issues, examples, or tracked artifacts.
 
 Do not interpret a score as probability of an offer. Unknown qualification, language, location, or eligibility evidence remains unknown and can require manual verification.
 
