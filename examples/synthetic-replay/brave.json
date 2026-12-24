@@ -1,0 +1,16 @@
+[
+  {
+    "query": "Backend Developer Indonesia",
+    "response": {
+      "web": {
+        "results": [
+          {
+            "title": "Junior Backend Developer",
+            "url": "https://jobs.example.invalid/jobs/junior-backend-developer-204",
+            "description": "Example Systems is hiring a junior backend developer. Python experience is helpful. Remote eligibility and employment details need confirmation."
+          }
+        ]
+      }
+    }
+  }
+]

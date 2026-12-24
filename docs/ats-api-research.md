@@ -1,6 +1,6 @@
 # Public ATS API research
 
-Reviewed 2026-12-19. This note covers only documented public job-board interfaces. It does not establish that a particular employer board exists or is currently public; board identifiers must be verified per company.
+Research snapshot reviewed 2026-12-19. This note covers documented public job-board interfaces as reviewed on that date; check upstream provider documentation before changing an adapter. It does not establish that a particular employer board exists or is currently public; board identifiers must be verified per company.
 
 ## Greenhouse Job Board API
 

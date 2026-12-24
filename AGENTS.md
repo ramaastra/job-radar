@@ -3,12 +3,13 @@
 - Keep the project a small Python CLI; local single-user SQLite persistence is now approved. Do not add database servers, services, or automated applications.
 - Use Python 3.12+, HTTPX, python-dotenv, and pytest; mock external APIs in tests.
 - Never commit secrets, personal data, or generated output. Do not log credentials.
+- Keep tracked `config/candidate.toml` generic; real candidate preferences belong only in ignored `config/candidate.local.toml`. Review Git history for accidental private profile exposure.
 - Preserve missing and uncertain data; never present search indexing or update dates as posting dates.
 - Respect source terms and do not scrape job sites.
 - Make bounded requests with timeouts; only use pagination documented by the provider and count every page against a hard budget. Do not retry automatically.
 - Run relevant tests before each meaningful checkpoint and use Conventional Commits.
 
-## POC v2 implementation notes
+## Bounded search discovery
 
 - Keep the source registry in `config/sources.toml` and candidate preferences in `config/candidate.toml`; validate changes with `load_sources()` and `load_profile()`.
 - Only `brave_search`, `himalayas_api`, and disabled `candidate_only` methods are recognized. Do not mark a source integrated based only on its registry entry.
@@ -16,14 +17,14 @@
 - Replay raw response files without changing the input directory; generated output belongs outside version control.
 - Preserve explicit unknowns for dates, location eligibility, and seniority. Keep scoring reasons and exclusions machine-readable.
 
-## POC v3 direct ATS notes
+## Direct ATS discovery
 
 - Keep employer board IDs in `config/companies.toml`; a source registry entry is not evidence that a board exists. Enabled entries require verification evidence.
 - Direct ATS discovery is opt-in (`--ats` to add it to normal discovery, or `--ats-only` to avoid Brave/Himalayas requests). Its total request limit defaults to 10 and includes documented Lever pages. Planning and replay remain offline.
 - Use only Greenhouse Job Board API and Lever Postings API for live aggregation. Ashby states it does not support tools aggregating public Job Postings API postings; keep Ashby network access disabled and use its adapter only for offline fixtures unless terms change or permission is obtained.
 - Preserve provider raw responses separately. Do not infer remote country eligibility from a remote flag or a company’s headquarters. Keep provider posting and update timestamp semantics distinct.
 
-## POC v4 Gmail discovery and cost controls
+## Gmail discovery and cost controls
 
 - Gmail discovery is opt-in (`--gmail` or `--gmail-only`) and uses the installed Google Workspace CLI (GWS) through a bounded Python subprocess. Never invoke live GWS during ordinary tests or offline replay.
 - Permit only `gmail users labels list`, `gmail users messages list`, and `gmail users messages get` in application code. The existing `gmail.modify` OAuth scope is broader than these application restrictions; this allowlist is not an OAuth security boundary.
@@ -58,7 +59,7 @@
 - Live discovery requires `--live`. A bare invocation is safe and prints guidance. `--live` conflicts with `--offline`, replay, fixtures, planning, listing, and dry-run. Only `--live` may enter source collectors.
 - Replay is offline and must never fall through into collection. Validate the replay directory and required input files before source loading or collector setup. Gmail/ATS fixture arguments require `--replay`; never interpret fixture paths as live authorization.
 - Use `--offline` for replay/fixture validation. Offline selectors must not invoke Brave, Himalayas, ATS, Gmail, or GWS. Database-only commands run before collectors.
-- Run Python/tests with `<local-path>/miniconda3/envs/job-radar/bin/python` and the CLI with `<local-path>/miniconda3/envs/job-radar/bin/job-radar`; leave the stale `<local-path>/.local/bin/job-radar` installation untouched. If reinstalling is required, use only `python -m pip install -e . --no-deps --no-index --no-build-isolation`.
+- Run Python/tests with the project's Python 3.12+ environment and the CLI entry point installed from this checkout. Avoid relying on machine-specific interpreter or executable paths in tracked docs. If reinstalling is required in the controlled acceptance environment, use only `python -m pip install -e . --no-deps --no-index --no-build-isolation`.
 - Pytest has application-level socket and GWS subprocess tripwires. They are not OS network isolation; keep test transports and collector functions mocked.
 - A Gmail source-observation identity may be persisted only as a local SHA-256 digest over the Gmail message identity, platform, and a stable vacancy/card identity. Never persist the raw Gmail message ID or MIME body. Card position alone is forbidden; when no stable card evidence exists, leave source observation identity unknown.
 - Replay-only deterministic identities must use an explicit replay namespace and never masquerade as vacancy IDs or live Gmail identities. Sanitized artifacts without original message IDs cannot establish historical Gmail source-observation identity. Do not claim repeated live Gmail identity behavior from replay-only evidence.

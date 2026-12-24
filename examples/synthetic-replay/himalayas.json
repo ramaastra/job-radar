@@ -1,0 +1,18 @@
+[
+  {
+    "query": "Junior Backend Developer",
+    "response": {
+      "jobs": [
+        {
+          "title": "Junior Backend Developer",
+          "companyName": "Sample Harbor Labs",
+          "guid": "https://jobs.example.invalid/jobs/sample-harbor-backend-101",
+          "description": "Sample Harbor Labs builds fictional workflow tools. The role uses Python and SQLite. Candidates must confirm the exact employment terms before applying.",
+          "pubDate": 1798070400,
+          "locationRestrictions": ["Indonesia"],
+          "employmentType": "Full Time"
+        }
+      ]
+    }
+  }
+]
