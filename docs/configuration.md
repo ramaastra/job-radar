@@ -7,7 +7,7 @@ Tracked files under `config/` include generic defaults and operational configura
 | File | Purpose | Local override behavior |
 | --- | --- | --- |
 | `sources.toml` | Source registry and Brave search allocation | Select another file with `--config PATH`; no implicit `.local` overlay. |
-| `candidate.toml` | Candidate preferences used for classification and search planning; current tracked values need privacy review | `candidate.local.toml` is merged over the default when the default path is selected. `--profile PATH` selects an explicit file. |
+| `candidate.toml` | Candidate preferences used for classification and search planning; current tracked values need privacy review | When the default path is selected, `candidate.local.toml` shallowly replaces only the top-level keys it contains. An explicit `--profile PATH` loads that file without the implicit local overlay. |
 | `companies.toml` | Greenhouse/Lever board IDs and verification evidence | Loaded from repository config; edits must be supported by board verification evidence. |
 | `gmail.toml` | Gmail label, lookback, message/request caps, safe defaults | CLI values override label and caps for a run. The loader has no Gmail local overlay. |
 | `drive.toml` | Disabled-by-default Drive upload settings | `drive.local.toml` is merged over the default. `--drive-root-folder-id` can override only the root for explicit planning/upload. |
@@ -24,7 +24,9 @@ Brave has an eight-request hard maximum. Himalayas has a three-request daily pip
 
 ## Candidate profile
 
-`candidate.toml` is used by local search planning and heuristic classification. The checked-in file contains candidate preference configuration, which may reveal job-search and qualification information. Keep any real profile in the ignored `candidate.local.toml` overlay and avoid exposing its values in command output, issue reports, examples, or tracked artifacts. The checked-in candidate configuration needs separate review before further public distribution.
+`candidate.toml` is used by local search planning and heuristic classification. The checked-in file contains configured candidate preferences, which may reveal job-search information. It is not a generic sample profile. The ignored `candidate.local.toml` overlay shallowly replaces only keys it defines; omitted role, technology, employment, or other preference keys continue to come from the tracked file. Copying only experience fields into the override does not remove the tracked preferences from another user's effective profile.
+
+Keep actual candidate settings in the ignored `candidate.local.toml` file. The current tracked profile needs a separate privacy-safe replacement after the scheduled operational acceptance, because the daily pipeline fingerprints the tracked profile file as configuration. Until then, users should inspect and explicitly customize the candidate profile before relying on its results. Do not expose profile values in command output, issues, examples, or other tracked artifacts.
 
 Do not interpret a score as probability of an offer. Unknown qualification, language, location, or eligibility evidence remains unknown and can require manual verification.
 

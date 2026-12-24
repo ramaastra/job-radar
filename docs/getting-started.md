@@ -23,7 +23,7 @@ This installs project dependencies from the configured package index. For a cons
 
 ## Configuration files
 
-Review tracked configuration before use. Some files are generic templates; `config/candidate.toml` contains candidate preference configuration in this checkout and must not be treated as a public example. Put actual personal values in the ignored `config/candidate.local.toml` overlay. Do not put credentials, real candidate details, Drive IDs, or machine paths into tracked files.
+Review tracked configuration before use. Some files are generic templates; `config/candidate.toml` contains candidate preference configuration in this checkout and must not be treated as a public example. The ignored `config/candidate.local.toml` overlay replaces only the top-level keys it contains; other tracked profile settings remain effective. Put actual personal values in that ignored overlay, and inspect/customize inherited settings before using the project. Do not put credentials, real candidate details, Drive IDs, or machine paths into tracked files.
 
 At minimum, review `config/candidate.toml`, `config/sources.toml`, and `config/companies.toml`. The candidate profile supports a same-named ignored local override. Optional integrations have their own config files. See [Configuration](configuration.md) for precedence and individual fields.
 
